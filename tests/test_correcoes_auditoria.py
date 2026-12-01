@@ -374,6 +374,7 @@ class TestClientePdv(unittest.TestCase):
         self.assertEqual(enviados, 1)
         self.assertEqual(self.fila.pendentes(), [])
         self.assertEqual(self.fila.total_rejeitadas(), 1)
+        self.assertEqual(self.fila.rejeitadas()[0]["motivo"], "x")
 
     def test_falha_temporaria_mantem_a_venda_na_fila_em_ordem(self):
         srv = _ServidorFalso([503])

@@ -3,9 +3,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -183,6 +185,214 @@ class TestPaginas(BaseServidor):
         from core.versao import VERSAO
         self.assertEqual(self.app.test_client().get("/api/status").get_json()["versao"], VERSAO)
 
+    def test_endpoint_pdv_registra_venda_e_baixa_estoque(self):
+        self.produto("ARROZ-HTTP", "Arroz", 10.0, estoque=5)
+        with self.db.connect() as conn:
+            produto_id = conn.execute(
+                "SELECT id FROM produtos WHERE codigo_interno='ARROZ-HTTP'"
+            ).fetchone()[0]
+        cliente = self.cliente("caixa", "senha-caixa")
+        payload = {
+            "uuid_local": "72345678-1234-4234-9234-123456789abc",
+            "terminal_id": "CAIXA-01",
+            "itens": [{"produto_id": produto_id, "quantidade": 1}],
+            "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
+            "troco": 0,
+        }
+        resposta = cliente.post("/api/pdv/finalizar", json=payload)
+        self.assertEqual(resposta.status_code, 201, resposta.get_json())
+        venda_id = resposta.get_json()["venda_id"]
+        with self.db.connect() as conn:
+            venda = conn.execute("SELECT total_liquido,status FROM vendas WHERE id=?", (venda_id,)).fetchone()
+            saldo = conn.execute("SELECT estoque_atual FROM produtos WHERE id=?", (produto_id,)).fetchone()[0]
+            movimentos = conn.execute(
+                "SELECT COUNT(*) FROM estoque_kardex WHERE referencia_tipo='VENDA' AND referencia_id=?",
+                (venda_id,),
+            ).fetchone()[0]
+        self.assertEqual(venda["total_liquido"], 10.0)
+        self.assertEqual(venda["status"], "FINALIZADA")
+        self.assertEqual(saldo, 4.0)
+        self.assertEqual(movimentos, 1)
+
+    def test_falha_kardex_reverte_venda_e_nao_expoe_erro_sql(self):
+        self.produto("ARROZ-ROLLBACK", "Arroz", 10.0, estoque=5)
+        with self.db.atomic_tx() as conn:
+            produto_id = conn.execute(
+                "SELECT id FROM produtos WHERE codigo_interno='ARROZ-ROLLBACK'"
+            ).fetchone()[0]
+            conn.execute(
+                """CREATE TRIGGER falhar_kardex_venda BEFORE INSERT ON estoque_kardex
+                   WHEN NEW.referencia_tipo='VENDA'
+                   BEGIN SELECT RAISE(ABORT, 'detalhe interno simulado'); END"""
+            )
+        cliente = self.cliente("caixa", "senha-caixa")
+        payload = {
+            "uuid_local": "82345678-1234-4234-9234-123456789abc",
+            "terminal_id": "CAIXA-01",
+            "itens": [{"produto_id": produto_id, "quantidade": 1}],
+            "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
+            "troco": 0,
+        }
+        resposta = cliente.post("/api/pdv/finalizar", json=payload)
+        self.assertEqual(resposta.status_code, 500)
+        self.assertEqual(resposta.get_json(), {"erro": "Falha interna ao registrar a venda."})
+        with self.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM vendas").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM venda_itens").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM venda_pagamentos").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM estoque_kardex").fetchone()[0], 0)
+            self.assertEqual(
+                conn.execute("SELECT estoque_atual FROM produtos WHERE id=?", (produto_id,)).fetchone()[0], 5.0
+            )
+
+    def test_cliente_pdv_enfileira_offline_e_sincroniza_uma_vez_ao_reconectar(self):
+        from cliente_pdv import pdv_app
+        from werkzeug.serving import make_server
+
+        self.produto("ARROZ-RECONEXAO", "Arroz", 10.0, estoque=5)
+        with self.db.connect() as conn:
+            produto_id = conn.execute(
+                "SELECT id FROM produtos WHERE codigo_interno='ARROZ-RECONEXAO'"
+            ).fetchone()[0]
+
+        home = Path(self.tmp.name) / "pdv-home"
+        home.mkdir()
+        home_original = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = str(home)
+            pasta_pdv = pdv_app.obter_pasta_pdv()
+            (pasta_pdv / "config_pdv.json").write_text(json.dumps({
+                "servidor_lan_url": "http://127.0.0.1:9",
+                "terminal_id": "CAIXA-01",
+                "usuario_terminal": "caixa",
+                "senha_terminal": "senha-caixa",
+            }), encoding="utf-8")
+            cliente_local = pdv_app.criar_cliente_pdv(iniciar_sync=False).test_client()
+        finally:
+            if home_original is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = home_original
+
+        payload = {
+            "uuid_local": "92345678-1234-4234-9234-123456789abc",
+            "terminal_id": "CAIXA-01",
+            "itens": [{"produto_id": produto_id, "quantidade": 1}],
+            "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
+            "troco": 0,
+        }
+        resposta_offline = cliente_local.post("/api/pdv/finalizar", json=payload)
+        self.assertEqual(resposta_offline.status_code, 202)
+        caminho_fila = pasta_pdv / "fila_pdv.db"
+        fila = pdv_app.FilaOfflineLocal(str(caminho_fila))
+        self.assertEqual(len(fila.pendentes()), 1)
+
+        servidor = make_server("127.0.0.1", 0, self.app)
+        thread = threading.Thread(target=servidor.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{servidor.server_port}"
+            sessao = pdv_app.SessaoServidor(url, "caixa", "senha-caixa", "CAIXA-01")
+            self.assertEqual(fila.sincronizar(url, sessao=sessao), 1)
+            self.assertEqual(fila.pendentes(), [])
+            # Simula o terminal reenviando o mesmo UUID após perder a confirmação local do primeiro envio.
+            fila.enfileirar(payload["uuid_local"], payload)
+            self.assertEqual(fila.sincronizar(url, sessao=sessao), 1)
+            self.assertEqual(fila.pendentes(), [])
+            with self.db.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM vendas").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM venda_itens").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM venda_pagamentos").fetchone()[0], 1)
+                self.assertEqual(
+                    conn.execute("SELECT estoque_atual FROM produtos WHERE id=?", (produto_id,)).fetchone()[0], 4.0
+                )
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM estoque_kardex").fetchone()[0], 1)
+        finally:
+            servidor.shutdown()
+            thread.join(timeout=3)
+            servidor.server_close()
+
+    def test_worker_pdv_recupera_fila_apos_reiniciar_e_sincroniza_automaticamente(self):
+        from cliente_pdv import pdv_app
+        from werkzeug.serving import make_server
+
+        self.produto("ARROZ-WORKER", "Arroz", 10.0, estoque=5)
+        with self.db.connect() as conn:
+            produto_id = conn.execute(
+                "SELECT id FROM produtos WHERE codigo_interno='ARROZ-WORKER'"
+            ).fetchone()[0]
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sonda:
+            sonda.bind(("127.0.0.1", 0))
+            porta = sonda.getsockname()[1]
+        url = f"http://127.0.0.1:{porta}"
+        home = Path(self.tmp.name) / "pdv-worker-home"
+        home.mkdir()
+        home_original = os.environ.get("HOME")
+        servidor = None
+        thread_servidor = None
+        app_inicial = None
+        app_cliente = None
+        try:
+            os.environ["HOME"] = str(home)
+            pasta_pdv = pdv_app.obter_pasta_pdv()
+            (pasta_pdv / "config_pdv.json").write_text(json.dumps({
+                "servidor_lan_url": url,
+                "terminal_id": "CAIXA-01",
+                "usuario_terminal": "caixa",
+                "senha_terminal": "senha-caixa",
+            }), encoding="utf-8")
+            app_inicial = pdv_app.criar_cliente_pdv(iniciar_sync=False)
+            cliente = app_inicial.test_client()
+            payload = {
+                "uuid_local": "a2345678-1234-4234-9234-123456789abc",
+                "terminal_id": "CAIXA-01",
+                "itens": [{"produto_id": produto_id, "quantidade": 1}],
+                "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
+                "troco": 0,
+            }
+            resposta = cliente.post("/api/pdv/finalizar", json=payload)
+            self.assertEqual(resposta.status_code, 202)
+            fila = pdv_app.FilaOfflineLocal(str(pasta_pdv / "fila_pdv.db"))
+            self.assertEqual(len(fila.pendentes()), 1)
+
+            servidor = make_server("127.0.0.1", porta, self.app)
+            thread_servidor = threading.Thread(target=servidor.serve_forever, daemon=True)
+            thread_servidor.start()
+            # Simula reiniciar o app: uma instância nova reabre o mesmo SQLite local já com a venda pendente.
+            del cliente
+            app_inicial = None
+            app_cliente = pdv_app.criar_cliente_pdv(iniciar_sync=True, intervalo_sync_seg=0.05)
+            prazo = time.monotonic() + 8
+            while fila.pendentes() and time.monotonic() < prazo:
+                time.sleep(0.02)
+            self.assertEqual(fila.pendentes(), [], "o worker não sincronizou a venda após a reconexão")
+            app_cliente.extensions["pdv_sync_stop_event"].set()
+            app_cliente.extensions["pdv_sync_thread"].join(timeout=3)
+            self.assertFalse(app_cliente.extensions["pdv_sync_thread"].is_alive())
+
+            with self.db.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM vendas").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM venda_pagamentos").fetchone()[0], 1)
+                self.assertEqual(
+                    conn.execute("SELECT estoque_atual FROM produtos WHERE id=?", (produto_id,)).fetchone()[0], 4.0
+                )
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM estoque_kardex").fetchone()[0], 1)
+        finally:
+            if app_cliente is not None and app_cliente.extensions["pdv_sync_thread"] is not None:
+                app_cliente.extensions["pdv_sync_stop_event"].set()
+                app_cliente.extensions["pdv_sync_thread"].join(timeout=3)
+            if servidor is not None:
+                servidor.shutdown()
+            if thread_servidor is not None:
+                thread_servidor.join(timeout=3)
+            if servidor is not None:
+                servidor.server_close()
+            if home_original is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = home_original
+
 
 class TestConsultaProduto(BaseServidor):
     def setUp(self):
@@ -200,6 +410,16 @@ class TestConsultaProduto(BaseServidor):
         r = adm.put("/api/config/usuarios/2/permissoes", json={"permissoes": {"PDV_VENDA": False}, "pin_admin": "9999"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.c.get("/api/produtos/consulta?codigo=7891000100103").status_code, 403)
+
+    def test_finalizacao_exige_permissao_pdv(self):
+        self.assertEqual(self.app.test_client().post("/api/pdv/finalizar", json={}).status_code, 401)
+        adm = self.cliente("admin", "senha-admin")
+        resposta = adm.put(
+            "/api/config/usuarios/2/permissoes",
+            json={"permissoes": {"PDV_VENDA": False}, "pin_admin": "9999"},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(self.c.post("/api/pdv/finalizar", json={}).status_code, 403)
 
     def test_busca_por_ean_codigo_interno_e_balanca(self):
         p = self.c.get("/api/produtos/consulta?codigo=7891000100103").get_json()
@@ -339,6 +559,42 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         self.assertIn("PDV Frente de Loja", html)
         self.assertIn("script-src 'self'", r.headers["Content-Security-Policy"])
         self.assertEqual(self.criar_app().test_client().get("/static/js/pdv.js").status_code, 200)
+
+    def test_cliente_local_nao_expoe_rotas_da_retaguarda_erp(self):
+        app = self.criar_app()
+        cliente = app.test_client()
+        rotas = {regra.rule for regra in app.url_map.iter_rules()}
+        self.assertTrue({"/", "/api/produtos/consulta", "/api/pdv/status", "/api/pdv/fila", "/api/pdv/finalizar"}.issubset(rotas))
+        self.assertNotIn("/erp", rotas)
+        self.assertNotIn("/api/painel/resumo", rotas)
+        self.assertEqual(cliente.get("/erp").status_code, 404)
+        self.assertEqual(cliente.get("/api/painel/resumo").status_code, 404)
+
+    def test_fila_local_informa_pendentes_e_recusadas_ao_operador(self):
+        from cliente_pdv.pdv_app import FilaOfflineLocal
+
+        app = self.criar_app()
+        caminho_fila = Path(self.tmp.name) / ".config" / "sistema-integrado-pdv" / "fila_pdv.db"
+        fila = FilaOfflineLocal(str(caminho_fila))
+        fila.enfileirar("PENDENTE-01", {"uuid_local": "PENDENTE-01"})
+        fila.enfileirar("RECUSADA-01", {"uuid_local": "RECUSADA-01"})
+        fila.rejeitar("RECUSADA-01", "HTTP 400")
+
+        cliente = app.test_client()
+        resposta = cliente.get("/api/pdv/fila")
+        detalhes = cliente.get("/api/pdv/fila/recusadas")
+        html = cliente.get("/").get_data(as_text=True)
+        self.assertEqual(resposta.get_json(), {"pendentes_fila": 1, "rejeitadas": 1})
+        self.assertEqual(detalhes.status_code, 200)
+        corpo = detalhes.get_json()
+        self.assertEqual(corpo["total_rejeitadas"], 1)
+        self.assertEqual(corpo["recusadas"][0]["uuid_local"], "RECUSADA-01")
+        self.assertEqual(corpo["recusadas"][0]["motivo"], "HTTP 400")
+        self.assertNotIn("payload_json", corpo["recusadas"][0])
+        self.assertIn('id="estado-fila"', html)
+        self.assertIn('id="btn-recusadas"', html)
+        self.assertIn('id="dlg-fila-recusadas"', html)
+        self.assertIn('aria-live="polite"', html)
 
     def test_consulta_e_repassada_ao_servidor_com_o_token_do_terminal(self):
         c = self.criar_app().test_client()
@@ -520,9 +776,14 @@ class TestTelasNoNavegador(BaseServidor):
         p.fill("#pg-recebido", "10"); p.click("#pg-confirmar")
         self.espera("#pg-msg").to_contain_text("menor que o total")
         p.fill("#pg-recebido", "100"); p.click("#pg-confirmar")
-        # a rota de finalizar venda ainda não existe no servidor: avisa e MANTÉM a venda
-        self.espera("#pg-msg").to_contain_text("NÃO foi registrada")
-        self.espera("#total-valor").to_have_text("R$ 50,40")
+        self.espera("#aviso-texto").to_contain_text("registrada")
+        self.espera("#total-valor").to_have_text("R$ 0,00")
+        with self.db.connect() as conn:
+            venda = conn.execute("SELECT total_liquido,troco,status FROM vendas ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(venda)
+        self.assertEqual(venda["total_liquido"], 50.4)
+        self.assertEqual(venda["troco"], 49.6)
+        self.assertEqual(venda["status"], "FINALIZADA")
 
         p.keyboard.press("Escape")
         p.keyboard.press("F8")                                                       # cancelar venda

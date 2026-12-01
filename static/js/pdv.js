@@ -353,6 +353,7 @@
   for (const b of document.querySelectorAll("[data-fechar]")) {
     b.addEventListener("click", () => $(b.dataset.fechar).close());
   }
+  $("btn-recusadas").addEventListener("click", abrirRecusadas);
 
   /* ---------- Conexão ---------- */
   async function verificarConexao() {
@@ -362,10 +363,62 @@
     $("ponto-servidor").className = "ponto-online" + (online ? " on" : "");
     $("texto-servidor").textContent = online ? "SERVIDOR ONLINE" : "SERVIDOR OFFLINE";
   }
+
+  async function verificarFila() {
+    const indicador = $("estado-fila");
+    if (modo !== "terminal") { indicador.hidden = true; return; }
+    indicador.hidden = false;
+    const atualizar = (estado, texto) => {
+      if (indicador.dataset.estado !== estado) indicador.dataset.estado = estado;
+      if (indicador.textContent !== texto) indicador.textContent = texto;
+    };
+    const r = await C.api("/api/pdv/fila", { redirecionar401: false });
+    const pendentes = r.dados && r.dados.pendentes_fila;
+    const rejeitadas = r.dados && r.dados.rejeitadas;
+    if (!r.ok || !Number.isSafeInteger(pendentes) || !Number.isSafeInteger(rejeitadas)) {
+      atualizar("atencao", "FILA INDISPONÍVEL");
+    } else if (rejeitadas > 0) {
+      atualizar("erro", `REVISAR RECUSADAS: ${rejeitadas} · PENDENTES: ${pendentes}`);
+    } else if (pendentes > 0) {
+      atualizar("atencao", `VENDAS PENDENTES: ${pendentes}`);
+    } else {
+      atualizar("ok", "FILA SINCRONIZADA");
+    }
+    const botaoRecusadas = $("btn-recusadas");
+    botaoRecusadas.hidden = !r.ok || !Number.isSafeInteger(rejeitadas) || rejeitadas === 0;
+    if (r.ok && rejeitadas > 0) botaoRecusadas.textContent = `VER RECUSAS (${rejeitadas})`;
+  }
+
+  async function abrirRecusadas() {
+    const dialogo = $("dlg-fila-recusadas");
+    const lista = $("lista-recusadas");
+    limpar(lista);
+    lista.appendChild(el("li", { texto: "Carregando recusas..." }));
+    dialogo.showModal();
+    const r = await C.api("/api/pdv/fila/recusadas", { redirecionar401: false });
+    limpar(lista);
+    if (!r.ok || !r.dados || !Array.isArray(r.dados.recusadas)) {
+      lista.appendChild(el("li", { texto: "Não foi possível carregar as recusas. Tente novamente." }));
+      return;
+    }
+    if (r.dados.recusadas.length === 0) {
+      lista.appendChild(el("li", { texto: "Não há vendas recusadas para revisar." }));
+      return;
+    }
+    for (const item of r.dados.recusadas) {
+      const linha = el("li", { classe: "item-recusada" });
+      linha.appendChild(el("strong", { texto: `Venda local ${String(item.uuid_local || "").slice(0, 8)}` }));
+      linha.appendChild(el("p", { texto: String(item.motivo || "Motivo não informado.") }));
+      linha.appendChild(el("small", { texto: `Recusada em ${String(item.rejeitado_em || "horário desconhecido")}` }));
+      lista.appendChild(linha);
+    }
+  }
   setInterval(verificarConexao, 10000);
+  setInterval(verificarFila, 5000);
 
   if (modo === "servidor" && !C.token()) { C.irParaLogin(); return; }
   desenhar();
   verificarConexao();
+  verificarFila();
   leitor.focus();
 })();
