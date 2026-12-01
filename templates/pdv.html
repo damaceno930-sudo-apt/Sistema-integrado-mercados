@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  {% include "_cabeca.html" %}
+  <title>PDV Frente de Loja — Sistema Integrado Mercados</title>
+</head>
+<body class="pdv" data-modo="{{ modo }}" data-terminal="{{ terminal }}">
+  <header class="pdv-topo">
+    <div class="marca marca--clara">
+      <div class="marca-tile"><img src="{{ url_for('static', filename='img/logo-icone.svg') }}" alt="" /></div>
+      <h1>Sistema Integrado Mercados — PDV Frente de Loja ({{ terminal|replace('-', ' ') }})</h1>
+    </div>
+    <div class="estado">
+      <span id="estado-venda">CAIXA LIVRE</span>
+      <span><span id="ponto-servidor" class="ponto-online"></span><span id="texto-servidor">VERIFICANDO...</span></span>
+    </div>
+  </header>
+
+  <section class="pdv-leitor">
+    <label for="leitor">Leitor de código de barras (EAN-13 / balança / qtd*EAN)</label>
+    <div class="linha">
+      <input id="leitor" class="cod" type="text" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-describedby="aviso-texto" />
+      <button id="btn-lancar" class="btn btn-primario" type="button">LANÇAR <kbd>ENTER</kbd></button>
+    </div>
+    <div class="pdv-aviso" role="status" aria-live="polite">
+      <span id="selo-mult" class="selo-mult" hidden></span>
+      <span id="aviso-texto"></span>
+    </div>
+  </section>
+
+  <section id="cupom" class="cupom" aria-label="Itens da venda">
+    <table class="tabela">
+      <thead>
+        <tr><th class="num">#</th><th>Código EAN</th><th>Descrição do produto</th><th class="num">Qtd × Unit.</th><th class="num">Subtotal</th></tr>
+      </thead>
+      <tbody id="cupom-corpo"></tbody>
+    </table>
+  </section>
+
+  <section class="pdv-rodape">
+    <div class="pdv-info">
+      <div><span class="rotulo">Consumidor: </span><span id="cpf-info">CPF não informado — F5</span></div>
+      <div><span class="rotulo">Volumes registrados: </span><span id="volumes" class="num">00 itens</span></div>
+    </div>
+    <div class="visor" aria-live="polite">
+      <div class="rotulo">Total a pagar</div>
+      <div class="valor" id="total-valor">R$ 0,00</div>
+    </div>
+  </section>
+
+  <nav class="teclas" aria-label="Teclas de função">
+    <button class="tecla" type="button" data-tecla="F2"><kbd>F2</kbd>Consultar preço</button>
+    <button class="tecla" type="button" data-tecla="F3"><kbd>F3</kbd>Multiplicar qtd</button>
+    <button class="tecla" type="button" data-tecla="F4"><kbd>F4</kbd>Cancelar item</button>
+    <button class="tecla" type="button" data-tecla="F5"><kbd>F5</kbd>CPF na nota</button>
+    <button class="tecla" type="button" data-tecla="F8"><kbd>F8</kbd>Cancelar venda</button>
+    <button class="tecla f10" type="button" data-tecla="F10"><kbd>F10</kbd>Pagamento</button>
+  </nav>
+
+  <dialog id="dlg-consulta" aria-labelledby="t-consulta">
+    <div class="dlg-topo" id="t-consulta">Consulta de preço (F2)</div>
+    <div class="dlg-corpo">
+      <div class="campo"><label for="consulta-termo">Bipe o código ou digite o nome e tecle Enter</label>
+        <input id="consulta-termo" type="text" autocomplete="off" /></div>
+      <p id="consulta-msg" class="msg msg-aviso" role="status"></p>
+      <div id="consulta-lista" class="lista-resultados"></div>
+    </div>
+    <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-consulta">Fechar (Esc)</button></div>
+  </dialog>
+
+  <dialog id="dlg-mult" aria-labelledby="t-mult">
+    <form id="form-mult" method="dialog">
+      <div class="dlg-topo" id="t-mult">Multiplicar quantidade (F3)</div>
+      <div class="dlg-corpo">
+        <div class="campo"><label for="mult-valor">Quantidade do próximo item (vazio remove)</label>
+          <input id="mult-valor" type="text" inputmode="decimal" autocomplete="off" /></div>
+        <p id="mult-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-mult">Cancelar</button><button class="btn btn-primario" type="submit">Confirmar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cancelar-item" aria-labelledby="t-ci">
+    <form id="form-cancelar-item" method="dialog">
+      <div class="dlg-topo" id="t-ci">Cancelar item (F4)</div>
+      <div class="dlg-corpo">
+        <div class="campo"><label for="cancelar-numero">Número do item</label>
+          <input id="cancelar-numero" type="text" inputmode="numeric" autocomplete="off" /></div>
+        <p id="cancelar-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-cancelar-item">Voltar</button><button class="btn btn-perigo" type="submit">Cancelar item</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cpf" aria-labelledby="t-cpf">
+    <form id="form-cpf" method="dialog">
+      <div class="dlg-topo" id="t-cpf">CPF na nota (F5)</div>
+      <div class="dlg-corpo">
+        <div class="campo"><label for="cpf-valor">CPF do consumidor (vazio = sem CPF)</label>
+          <input id="cpf-valor" class="cod" type="text" inputmode="numeric" autocomplete="off" /></div>
+        <p id="cpf-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-cpf">Cancelar</button><button class="btn btn-primario" type="submit">Confirmar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cancelar-venda" aria-labelledby="t-cv">
+    <form id="form-cancelar-venda" method="dialog">
+      <div class="dlg-topo" id="t-cv">Cancelar venda (F8)</div>
+      <div class="dlg-corpo"><p>Cancelar a venda inteira? Todos os itens lançados serão descartados.</p></div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-cancelar-venda">Voltar</button><button class="btn btn-perigo" type="submit">Cancelar venda</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-pagamento" aria-labelledby="t-pg">
+    <form id="form-pagamento" method="dialog">
+      <div class="dlg-topo" id="t-pg">Pagamento (F10)</div>
+      <div class="dlg-corpo">
+        <div class="opcoes-pagamento" aria-label="Forma de pagamento">
+          <div class="opcao sel">Dinheiro <span class="selo">selecionado</span></div>
+          <div class="opcao off" aria-disabled="true">PIX QR Code <span class="selo selo-alerta">em breve</span></div>
+          <div class="opcao off" aria-disabled="true">Cartão de débito <span class="selo selo-alerta">em breve</span></div>
+          <div class="opcao off" aria-disabled="true">Cartão de crédito <span class="selo selo-alerta">em breve</span></div>
+        </div>
+        <div class="resumo-pg">
+          <span>Total a pagar</span><span id="pg-total" class="num destaque">R$ 0,00</span>
+          <span>Troco</span><span id="pg-troco" class="num destaque">R$ 0,00</span>
+        </div>
+        <div class="campo"><label for="pg-recebido">Valor recebido (vazio = valor exato)</label>
+          <input id="pg-recebido" class="cod" type="text" inputmode="decimal" autocomplete="off" /></div>
+        <p id="pg-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-pagamento">Voltar</button><button id="pg-confirmar" class="btn btn-menta" type="submit">Confirmar pagamento</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-login" aria-labelledby="t-login">
+    <form id="form-relogin" method="dialog">
+      <div class="dlg-topo" id="t-login">Sessão expirada — entre novamente</div>
+      <div class="dlg-corpo">
+        <p>A venda em andamento foi mantida.</p>
+        <div class="campo"><label for="relogin-login">Usuário</label><input id="relogin-login" name="login" type="text" autocomplete="username" required /></div>
+        <div class="campo"><label for="relogin-senha">Senha</label><input id="relogin-senha" name="senha" type="password" autocomplete="current-password" required /></div>
+        <p id="relogin-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button id="relogin-cancelar" class="btn btn-contorno" type="button">Cancelar</button><button class="btn btn-primario" type="submit">Entrar</button></div>
+    </form>
+  </dialog>
+
+  <script src="{{ url_for('static', filename='js/nucleo.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/comum.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/pdv.js') }}"></script>
+</body>
+</html>

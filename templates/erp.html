@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  {% include "_cabeca.html" %}
+  <title>Área de Trabalho — Sistema Integrado Mercados</title>
+</head>
+<body>
+  <div class="erp">
+    <aside class="barra-lateral" aria-label="Módulos do sistema">
+      {% set marca_classe = "marca--clara" %}{% set marca_slogan = True %}
+      {% include "_marca.html" %}
+      <nav class="nav" aria-label="Módulos">
+        <span class="nav-titulo">Módulos do sistema</span>
+        <a class="nav-item ativo" href="/erp" aria-current="page">Visão Geral (Dashboard)</a>
+        <a class="nav-item" href="/pdv">Abrir PDV Frente de Loja <span class="nav-breve">F1</span></a>
+        <span class="nav-item" aria-disabled="true">Produtos &amp; Códigos EAN <span class="nav-breve">em breve</span></span>
+        <span class="nav-item" aria-disabled="true">Estoque &amp; Balanças <span class="nav-breve">em breve</span></span>
+        <span class="nav-item" aria-disabled="true">Entrada de Notas (XML) <span class="nav-breve">em breve</span></span>
+        <span class="nav-item" aria-disabled="true">Financeiro &amp; Fluxo de Caixa <span class="nav-breve">em breve</span></span>
+        <span class="nav-item" aria-disabled="true">Fiscal (NFC-e / NF-e) <span class="nav-breve">em breve</span></span>
+        <span class="nav-item" aria-disabled="true">Relatórios &amp; Auditoria <span class="nav-breve">em breve</span></span>
+      </nav>
+      <div class="rodape-lateral" id="versao">Sistema Integrado Mercados</div>
+    </aside>
+
+    <div class="erp-principal">
+      <header class="erp-topo">
+        <div>
+          <h1>Área de Trabalho — Sistema Integrado Mercados (ERP Retaguarda)</h1>
+          <div class="sub">Terminal Gerencial</div>
+        </div>
+        <div class="usuario">
+          <span id="usuario-nome"></span>
+          <button id="btn-sair" class="btn" type="button">Sair</button>
+        </div>
+      </header>
+
+      <main class="erp-conteudo">
+        <section aria-labelledby="t-painel">
+          <h2 class="secao-titulo" id="t-painel">Painel executivo</h2>
+          <p id="painel-aviso" class="msg msg-aviso" role="status"></p>
+          <div class="kpis">
+            <div class="kpi"><div class="rotulo">Vendas do dia (PDVs)</div><div class="valor" id="kpi-vendas">—</div></div>
+            <div class="kpi"><div class="rotulo">Cupons emitidos</div><div class="valor" id="kpi-cupons">—</div></div>
+            <div class="kpi"><div class="rotulo">Ticket médio</div><div class="valor" id="kpi-ticket">—</div></div>
+          </div>
+        </section>
+
+        <section aria-labelledby="t-atalhos">
+          <h2 class="secao-titulo" id="t-atalhos">Acesso rápido</h2>
+          <div class="atalhos">
+            <a class="btn btn-contorno atalho" href="/pdv"><kbd>F1</kbd> Iniciar PDV Caixa</a>
+            <button class="btn btn-contorno atalho" type="button" disabled><kbd>F2</kbd> Novo produto EAN</button>
+            <button class="btn btn-contorno atalho" type="button" disabled><kbd>F3</kbd> Importar XML</button>
+            <button class="btn btn-contorno atalho" type="button" disabled><kbd>F4</kbd> Fechamento de caixa</button>
+          </div>
+        </section>
+
+        <section aria-labelledby="t-estoque">
+          <h2 class="secao-titulo" id="t-estoque">Monitoramento de estoque crítico</h2>
+          <div class="painel">
+            <table class="tabela">
+              <thead><tr><th>Código EAN-13</th><th>Descrição do produto</th><th>Situação / saldo</th></tr></thead>
+              <tbody id="estoque-corpo"><tr><td colspan="3" class="tabela-vazia">Carregando...</td></tr></tbody>
+            </table>
+          </div>
+          <p id="estoque-total" class="msg msg-aviso"></p>
+        </section>
+      </main>
+
+      <footer class="barra-status">
+        <span><span id="ponto-servidor" class="ponto-online"></span><span id="texto-servidor">Verificando servidor...</span></span>
+      </footer>
+    </div>
+  </div>
+  <script src="{{ url_for('static', filename='js/nucleo.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/comum.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/erp.js') }}"></script>
+</body>
+</html>

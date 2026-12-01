@@ -1,0 +1,9 @@
+{# Assinatura da marca (manual, seção 3). Variáveis opcionais: marca_classe ("marca--clara" sobre fundo azul, "marca--grande"), marca_slogan (True/False). #}
+<div class="marca {{ marca_classe|default('') }}">
+  <div class="marca-tile"><img src="{{ url_for('static', filename='img/logo-icone.svg') }}" alt="" /></div>
+  <div class="marca-texto">
+    <span class="marca-a">Sistema Integrado</span>
+    <span class="marca-b">Mercados</span>
+    {% if marca_slogan|default(False) %}<span class="marca-slogan">Gestão Completa para Seu Supermercado</span>{% endif %}
+  </div>
+</div>

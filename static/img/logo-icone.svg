@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Sistema Integrado Mercados">
+  <title>Sistema Integrado Mercados</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 11h8l7 29h28l6-20H17" stroke="#1E3A8A" stroke-width="5"/>
+    <circle cx="25" cy="52" r="4.5" fill="#1E3A8A" stroke="none"/>
+    <circle cx="44" cy="52" r="4.5" fill="#1E3A8A" stroke="none"/>
+    <path d="M22 33l9-8 7 6 16-17" stroke="#008767" stroke-width="5"/>
+    <path d="M44 14h11v11" stroke="#008767" stroke-width="5"/>
+  </g>
+</svg>

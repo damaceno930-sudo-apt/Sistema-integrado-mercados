@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  {% include "_cabeca.html" %}
+  <title>Entrar — Sistema Integrado Mercados</title>
+</head>
+<body>
+  <main class="login-pagina">
+    <section class="login-lado" aria-label="Apresentação">
+      {% set marca_classe = "marca--clara marca--grande" %}{% set marca_slogan = True %}
+      {% include "_marca.html" %}
+      <span class="linha-verde"></span>
+      <p>Agilidade no caixa e controle gerencial na retaguarda, em um só sistema.</p>
+    </section>
+    <section class="login-form">
+      <div class="login-cartao">
+        <h1>Acesso ao sistema</h1>
+        <p class="sub">Entre com seu usuário e senha.</p>
+        <form id="form-login" autocomplete="on">
+          <div class="campo">
+            <label for="login">Usuário</label>
+            <input id="login" name="login" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </div>
+          <div class="campo">
+            <label for="senha">Senha</label>
+            <input id="senha" name="senha" type="password" autocomplete="current-password" required />
+          </div>
+          <p id="msg" class="msg" role="alert" aria-live="assertive"></p>
+          <button id="btn-entrar" class="btn btn-primario" type="submit">Entrar</button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='js/comum.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/login.js') }}"></script>
+</body>
+</html>
