@@ -13,6 +13,8 @@
     <div class="estado">
       <span id="estado-venda">CAIXA LIVRE</span>
       <span><span id="ponto-servidor" class="ponto-online"></span><span id="texto-servidor">VERIFICANDO...</span></span>
+      <span id="estado-fila" class="estado-fila" data-estado="ok" role="status" aria-live="polite" hidden>FILA SINCRONIZADA</span>
+      <button id="btn-recusadas" class="btn-fila-recusadas" type="button" hidden>VER RECUSAS</button>
     </div>
   </header>
 
@@ -145,6 +147,15 @@
       </div>
       <div class="dlg-acoes"><button id="relogin-cancelar" class="btn btn-contorno" type="button">Cancelar</button><button class="btn btn-primario" type="submit">Entrar</button></div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-fila-recusadas" aria-labelledby="t-fila-recusadas">
+    <div class="dlg-topo" id="t-fila-recusadas">Vendas recusadas na sincronização</div>
+    <div class="dlg-corpo">
+      <p>Estas vendas não foram aceitas pelo servidor. Confira o motivo antes de qualquer correção; esta tela não altera nem reenvia as vendas.</p>
+      <ul id="lista-recusadas" class="lista-recusadas"></ul>
+    </div>
+    <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-fila-recusadas">Fechar</button></div>
   </dialog>
 
   <script src="{{ url_for('static', filename='js/nucleo.js') }}"></script>

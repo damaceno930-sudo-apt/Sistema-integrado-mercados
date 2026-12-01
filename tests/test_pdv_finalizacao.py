@@ -54,9 +54,14 @@ class TestFinalizacaoPdv(unittest.TestCase):
         primeira = self.svc.finalizar_venda(self.usuario, self.payload())
         segunda = self.svc.finalizar_venda(self.usuario, self.payload())
         self.assertEqual(primeira["venda_id"], segunda["venda_id"])
+        self.assertFalse(primeira["duplicada"])
         self.assertTrue(segunda["duplicada"])
         with self.db.connect() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM vendas").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT estoque_atual FROM produtos WHERE id=?", (self.produto,)).fetchone()[0], 3)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM venda_itens").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM venda_pagamentos").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM estoque_kardex WHERE referencia_id=?", (primeira["venda_id"],)).fetchone()[0], 1)
 
     def test_nao_simula_pagamento_eletronico(self):
         with self.assertRaisesRegex(PdvError, "Somente pagamento em dinheiro"):

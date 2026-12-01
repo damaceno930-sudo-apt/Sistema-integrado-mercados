@@ -9,13 +9,15 @@ from core.autenticacao import AutenticacaoErro, ServicoAutenticacao
 from core.painel import ServicoPainel
 from core.versao import VERSAO
 from core.auditoria_correcoes import AuditoriaErro, ServicoAuditoriaCorrecoes
+from core.http import corpo_json_objeto as _corpo_json
 from modules.crm.service import CrmError, CrmService
 from modules.financeiro.service import FinanceiroError, FinanceiroService
 from modules.cadastros.service import CadastrosError, CadastrosService
 from modules.fiscal.service import FiscalError, FiscalService
 from modules.pagamentos.service import PagamentosError, PagamentosService
 from modules.configuracoes.service import ConfiguracoesError, ConfiguracoesService
-from modules.pdv_service import PdvError, PdvService
+from modules.pdv.routes import criar_blueprint as criar_blueprint_pdv
+from modules.pdv.service import PdvService
 
 
 def obter_pasta_dados_servidor() -> Path:
@@ -46,8 +48,8 @@ ENDPOINTS_SO_LOGIN = {"ficha_cliente", "logout", "quem_sou_eu", "trocar_minha_se
 # Permissão exigida por rota. Rota que não estiver em nenhuma das três listas é NEGADA (403),
 # para que uma rota nova nunca nasça aberta por esquecimento.
 PERMISSAO_POR_ENDPOINT = {
-    "consulta_produto": "PDV_VENDA",
-    "finalizar_venda": "PDV_VENDA",
+    "pdv_api.consulta_produto": "PDV_VENDA",
+    "pdv_api.finalizar_venda": "PDV_VENDA",
     "painel_resumo": "RELATORIOS_VER",
     "estoque_devolucao": "ESTOQUE_DEVOLUCAO",
     "estornar_pagamento": "PAGAMENTO_ESTORNO",
@@ -75,18 +77,6 @@ def _token_da_requisicao() -> str | None:
     return None
 
 
-def _corpo_json() -> dict:
-    """Corpo da requisição como objeto JSON. Correção auditoria: JSON inválido ou que não seja objeto
-    (ex.: lista) derrubava a rota com AttributeError/500; agora responde 400."""
-    bruto = request.get_data()
-    if not bruto.strip():
-        return {}
-    dados = request.get_json(force=True, silent=True)
-    if not isinstance(dados, dict):
-        raise ValueError("O corpo da requisição deve ser um objeto JSON válido.")
-    return dados
-
-
 def criar_app_servidor(db_path: str | None = None, schema_path: str | None = None) -> Flask:
     base_dir = Path(__file__).resolve().parent.parent
     db_file = db_path or str(obter_pasta_dados_servidor() / "mercado_lan.db")
@@ -109,6 +99,7 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
         template_folder=str(base_dir / "templates"),
         static_folder=str(base_dir / "static"),
     )
+    app.register_blueprint(criar_blueprint_pdv(cad_svc, pdv_svc))
 
     @app.before_request
     def _exigir_login_e_permissao():
@@ -207,29 +198,6 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     @app.get("/api/painel/resumo")
     def painel_resumo():
         return jsonify(painel_svc.resumo())
-
-    @app.get("/api/produtos/consulta")
-    def consulta_produto():
-        """Consulta do PDV: ?codigo=EAN|código interno (&balanca=1) ou ?busca=parte do nome."""
-        busca = (request.args.get("busca") or "").strip()
-        if busca:
-            try:
-                return jsonify({"produtos": cad_svc.buscar_produtos(busca)})
-            except CadastrosError as exc:
-                return jsonify({"erro": str(exc)}), 400
-        produto = cad_svc.consultar_produto(request.args.get("codigo", ""), balanca=request.args.get("balanca") == "1")
-        if produto is None:
-            return jsonify({"erro": "Produto não encontrado."}), 404
-        return jsonify(produto)
-
-    @app.post("/api/pdv/finalizar")
-    def finalizar_venda():
-        try:
-            dados = _corpo_json()
-            resultado = pdv_svc.finalizar_venda(g.usuario["id"], dados)
-            return jsonify(resultado), 200 if resultado.get("duplicada") else 201
-        except PdvError as exc:
-            return jsonify({"erro": str(exc)}), 400
 
     @app.post("/api/estoque/devolucao")
     def estoque_devolucao():

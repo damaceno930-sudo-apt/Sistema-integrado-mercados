@@ -2,7 +2,6 @@ import json
 import os
 import sqlite3
 import threading
-import time
 import uuid
 from pathlib import Path
 from urllib import error, request
@@ -104,6 +103,16 @@ class FilaOfflineLocal:
         with sqlite3.connect(self.db_path) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM fila_rejeitadas").fetchone()[0])
 
+    def rejeitadas(self, limite: int = 100) -> list[dict[str, str]]:
+        limite = max(1, min(int(limite), 100))
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT uuid_local,motivo,rejeitado_em FROM fila_rejeitadas ORDER BY rowid DESC LIMIT ?",
+                (limite,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def rejeitar(self, uuid_local: str, motivo: str) -> None:
         """Move uma venda recusada pelo servidor (erro de dados) para fora da fila, sem perdê-la."""
         with sqlite3.connect(self.db_path) as conn:
@@ -143,13 +152,28 @@ class FilaOfflineLocal:
                     sessao.invalidar()  # token vencido: o próximo ciclo faz login de novo
                 if exc.code in CODIGOS_TEMPORARIOS or exc.code >= 500:
                     break
-                self.rejeitar(uuid_local, f"HTTP {exc.code}")
+                motivo = f"HTTP {exc.code}"
+                try:
+                    corpo = json.loads(exc.read(65536).decode("utf-8"))
+                    detalhe = corpo.get("erro") if isinstance(corpo, dict) else None
+                    if isinstance(detalhe, str) and detalhe.strip():
+                        motivo = " ".join(detalhe.split())[:240]
+                except Exception:
+                    pass
+                self.rejeitar(uuid_local, motivo)
             except Exception:
                 break
         return enviados
 
 
-def criar_cliente_pdv(iniciar_sync: bool = True) -> Flask:
+def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0) -> Flask:
+    try:
+        intervalo_sync_seg = float(intervalo_sync_seg)
+    except (TypeError, ValueError):
+        raise ValueError("O intervalo de sincronização deve ser numérico.")
+    if not 0.01 <= intervalo_sync_seg <= 3600:
+        raise ValueError("O intervalo de sincronização deve estar entre 0,01 e 3600 segundos.")
+
     base_dir = Path(__file__).resolve().parent.parent
     pasta_pdv = obter_pasta_pdv()
     cfg_path = pasta_pdv / "config_pdv.json"
@@ -176,17 +200,27 @@ def criar_cliente_pdv(iniciar_sync: bool = True) -> Flask:
         static_folder=str(base_dir / "static"),
     )
 
+    parar_sync = threading.Event()
+
     def _sync_bg():
-        while True:
+        while not parar_sync.is_set():
             try:
                 if fila.pendentes():
                     fila.sincronizar(cfg["servidor_lan_url"], sessao=sessao)
             except Exception:
                 pass
-            time.sleep(5)
+            parar_sync.wait(intervalo_sync_seg)
 
+    thread_sync = None
     if iniciar_sync:
-        threading.Thread(target=_sync_bg, daemon=True).start()
+        thread_sync = threading.Thread(
+            target=_sync_bg,
+            name=f"pdv-sync-{cfg['terminal_id']}",
+            daemon=True,
+        )
+        thread_sync.start()
+    app.extensions["pdv_sync_stop_event"] = parar_sync
+    app.extensions["pdv_sync_thread"] = thread_sync
 
     @app.get("/")
     def index():
@@ -242,6 +276,10 @@ def criar_cliente_pdv(iniciar_sync: bool = True) -> Flask:
     @app.get("/api/pdv/fila")
     def status_fila():
         return jsonify({"pendentes_fila": len(fila.pendentes()), "rejeitadas": fila.total_rejeitadas()})
+
+    @app.get("/api/pdv/fila/recusadas")
+    def listar_recusadas():
+        return jsonify({"total_rejeitadas": fila.total_rejeitadas(), "recusadas": fila.rejeitadas()})
 
     @app.post("/api/pdv/finalizar")
     def proxy_finalizar():

@@ -159,9 +159,17 @@ a.nav-item:hover { background: rgba(255, 255, 255, .12); }
    PDV — Frente de Loja
    ========================================================================== */
 .pdv { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; background: var(--branco-gelo); }
-.pdv-topo { background: var(--verde-esmeralda); color: var(--branco); padding: .55rem 1.25rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.pdv-topo { background: var(--verde-esmeralda); color: var(--branco); padding: .55rem 1.25rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
 .pdv-topo h1 { color: var(--branco); font-size: .95rem; letter-spacing: .06em; text-transform: uppercase; }
-.pdv-topo .estado { font-weight: 800; letter-spacing: .08em; font-size: .85rem; display: flex; align-items: center; gap: 1rem; }
+.pdv-topo .estado { font-weight: 800; letter-spacing: .08em; font-size: .85rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 1rem; }
+.estado-fila { padding: .2rem .5rem; border-radius: 999px; background: var(--branco); color: var(--azul-marinho); font-size: .74rem; white-space: nowrap; }
+.estado-fila[data-estado="atencao"] { background: #FEF3C7; color: var(--aviso); }
+.estado-fila[data-estado="erro"] { background: #FEE2E2; color: var(--erro); }
+.btn-fila-recusadas { border: 1px solid #FEE2E2; border-radius: 999px; padding: .2rem .5rem; background: #FEE2E2; color: var(--erro); font: 800 .72rem var(--fonte); cursor: pointer; white-space: nowrap; }
+.lista-recusadas { list-style: none; display: grid; gap: .65rem; margin: 0; padding: 0; }
+.item-recusada { border: 1px solid var(--borda); border-left: .3rem solid var(--erro); border-radius: var(--raio); padding: .7rem; overflow-wrap: anywhere; }
+.item-recusada p { margin: .35rem 0; color: var(--grafite); }
+.item-recusada small { color: var(--texto-suave); }
 .pdv-topo .marca-tile img { width: 1.9rem; height: 1.9rem; }
 .pdv-leitor { padding: .8rem 1.25rem .4rem; }
 .pdv-leitor label { display: block; font-size: .78rem; font-weight: 800; letter-spacing: .1em; color: var(--azul-marinho); text-transform: uppercase; margin-bottom: .3rem; }
