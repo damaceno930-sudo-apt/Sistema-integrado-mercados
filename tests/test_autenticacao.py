@@ -220,10 +220,12 @@ class TestPermissoesPorRota(BaseApi):
             r = getattr(c, metodo)(url, json=corpo)
             self.assertEqual(r.status_code, 403, f"{metodo} {url}")
 
-    def test_operador_com_permissao_de_venda_acessa_rotas_de_venda(self):
+    def test_operador_com_permissao_de_venda_nao_recebe_aprovacao_simulada(self):
         c = self.novo_cliente(self.tok_op)
         r = c.post("/api/pagamentos/autorizar", json={"forma_pagamento": "PIX", "valor": 10})
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.status_code, 501)
+        self.assertEqual(r.get_json()["status_transacao"], "NAO_CONFIGURADO")
+        self.assertNotIn("nsu_autorizacao", r.get_json())
         self.assertEqual(c.get("/api/clientes/999").status_code, 404)  # logado basta; o cliente é que não existe
 
     def test_permissao_concedida_depois_vale_na_hora(self):

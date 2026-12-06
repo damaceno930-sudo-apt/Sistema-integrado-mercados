@@ -14,7 +14,7 @@ from modules.crm.service import CrmError, CrmService
 from modules.financeiro.service import FinanceiroError, FinanceiroService
 from modules.cadastros.service import CadastrosError, CadastrosService
 from modules.fiscal.service import FiscalError, FiscalService
-from modules.pagamentos.service import PagamentosError, PagamentosService
+from modules.pagamentos.service import PagamentosError, PagamentosNaoConfigurados, PagamentosService
 from modules.configuracoes.service import ConfiguracoesError, ConfiguracoesService
 from modules.pdv.routes import criar_blueprint as criar_blueprint_pdv
 from modules.pdv.service import PdvService
@@ -294,6 +294,8 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     def autorizar_pagamento():
         try:
             return jsonify(pag_svc.autorizar_transacao(_corpo_json()))
+        except PagamentosNaoConfigurados as exc:
+            return jsonify({"erro": str(exc), "status_transacao": "NAO_CONFIGURADO"}), 501
         except PagamentosError as exc:
             return jsonify({"erro": str(exc)}), 400
 

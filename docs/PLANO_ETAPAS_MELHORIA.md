@@ -83,7 +83,9 @@ A conclusão de software não equivale à homologação em loja. Instalação li
 
 ## Fase 3 — Pagamentos seguros
 
-**Estado técnico verificado:** o checkout aceita somente dinheiro. Há um endpoint de autorização eletrônica simulado que sempre responde como aprovado e fabrica referência/NSU; não persiste uma transação nem consulta provedor. `venda_pagamentos` ainda não tem referência idempotente externa ou histórico de estados. Portanto, esse endpoint não deve habilitar PIX/cartões.
+**Correção preventiva concluída:** a rota legada de autorização eletrônica agora responde HTTP 501 com `NAO_CONFIGURADO`; o serviço não fabrica aprovação nem NSU. O checkout continua aceitando somente dinheiro. Os testes focados confirmaram o bloqueio e a preservação das permissões; a suíte completa após a mudança passou com **131 testes**.
+
+**Estado técnico verificado:** ainda não há integração real com adquirente/TEF. `venda_pagamentos` não tem referência idempotente externa nem histórico de estados. A rota bloqueada não habilita PIX/cartões; nenhum provedor foi escolhido ou integrado.
 
 **Próximo passo bloqueado por decisões de negócio:** escolher provedor/meios e equipamento, definir quando a venda/estoque se tornam definitivos, timeout/resultado desconhecido e política de consulta/reconciliação, além de cancelamento/estorno e permissões. A implementação deve distinguir pendente/aprovado/recusado/timeout/cancelado/estornado, correlacionar a venda e o pagamento, usar idempotência e não manter transação SQLite aberta durante chamada de rede.
 
