@@ -13,6 +13,7 @@
         <span class="nav-titulo">Módulos do sistema</span>
         <a class="nav-item ativo" href="/erp" aria-current="page">Visão Geral (Dashboard)</a>
         <a class="nav-item" href="/pdv">Abrir PDV Frente de Loja <span class="nav-breve">F1</span></a>
+        <a class="nav-item" id="nav-conciliacao" href="#sec-conciliacao" hidden>Conciliação de vendas PDV</a>
         <span class="nav-item" aria-disabled="true">Produtos &amp; Códigos EAN <span class="nav-breve">em breve</span></span>
         <span class="nav-item" aria-disabled="true">Estoque &amp; Balanças <span class="nav-breve">em breve</span></span>
         <span class="nav-item" aria-disabled="true">Entrada de Notas (XML) <span class="nav-breve">em breve</span></span>
@@ -66,7 +67,68 @@
           </div>
           <p id="estoque-total" class="msg msg-aviso"></p>
         </section>
+
+        <section id="sec-conciliacao" aria-labelledby="t-conciliacao" hidden>
+          <h2 class="secao-titulo" id="t-conciliacao">Conciliação de vendas recusadas do PDV</h2>
+          <p>As tentativas são preservadas. Correções e reenvios usam o UUID original e passam novamente pelas validações do servidor.</p>
+          <p id="recusas-aviso" class="msg" role="status" aria-live="polite"></p>
+          <div class="conciliacao-controles">
+            <div class="campo">
+              <label for="recusas-filtro">Situação</label>
+              <select id="recusas-filtro">
+                <option value="ABERTA">Abertas</option>
+                <option value="TODAS">Todas</option>
+                <option value="CONCILIADA">Conciliadas</option>
+                <option value="RESOLVIDA_SEM_REENVIO">Encerradas sem reenvio</option>
+              </select>
+            </div>
+            <button id="btn-atualizar-recusas" class="btn btn-contorno" type="button">Atualizar lista</button>
+          </div>
+          <div class="painel">
+            <table class="tabela">
+              <thead><tr><th>Data</th><th>Terminal</th><th>UUID</th><th>Motivo</th><th>Situação</th><th>Ação</th></tr></thead>
+              <tbody id="recusas-corpo"><tr><td colspan="6" class="tabela-vazia">Carregando...</td></tr></tbody>
+            </table>
+          </div>
+          <p id="recusas-total" class="msg msg-aviso"></p>
+        </section>
       </main>
+
+      <dialog id="dlg-recusa" aria-labelledby="t-recusa">
+        <div class="dlg-topo" id="t-recusa">Detalhe da venda recusada</div>
+        <div class="dlg-corpo">
+          <p id="recusa-resumo"></p>
+          <p id="recusa-motivo" class="msg msg-aviso"></p>
+          <details id="recusa-venda-existente" hidden>
+            <summary>Venda já vinculada a este UUID — conferir antes de encerrar</summary>
+            <pre id="recusa-venda-json" class="recusa-json"></pre>
+          </details>
+          <details>
+            <summary>Payload original imutável</summary>
+            <pre id="recusa-original" class="recusa-json"></pre>
+          </details>
+          <div class="campo">
+            <label for="recusa-payload">Payload corrigido (JSON)</label>
+            <textarea id="recusa-payload" class="recusa-editor" spellcheck="false" aria-describedby="recusa-ajuda"></textarea>
+            <small id="recusa-ajuda">Não altere uuid_local nem terminal_id. O servidor recalcula preços e verifica estoque, descontos e pagamentos antes de gravar qualquer venda.</small>
+          </div>
+          <div class="campo">
+            <label for="recusa-justificativa">Justificativa obrigatória da ação</label>
+            <textarea id="recusa-justificativa" rows="3" maxlength="500" required></textarea>
+          </div>
+          <details>
+            <summary>Histórico de correções e ações</summary>
+            <ol id="recusa-historico" class="recusa-historico"></ol>
+          </details>
+          <p id="recusa-msg" class="msg" role="status" aria-live="polite"></p>
+        </div>
+        <div class="dlg-acoes">
+          <button id="btn-recusa-fechar" class="btn btn-contorno" type="button">Fechar</button>
+          <button id="btn-recusa-corrigir" class="btn btn-contorno" type="button">Salvar nova versão</button>
+          <button id="btn-recusa-reprocessar" class="btn btn-primario" type="button">Reprocessar venda</button>
+          <button id="btn-recusa-encerrar" class="btn btn-perigo" type="button">Encerrar sem reenvio</button>
+        </div>
+      </dialog>
 
       <footer class="barra-status">
         <span><span id="ponto-servidor" class="ponto-online"></span><span id="texto-servidor">Verificando servidor...</span></span>

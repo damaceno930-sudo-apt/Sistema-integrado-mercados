@@ -153,6 +153,21 @@ a.nav-item:hover { background: rgba(255, 255, 255, .12); }
 .tabela td { padding: .6rem .9rem; border-top: 1px solid var(--borda); }
 .tabela-vazia { padding: 1.2rem; color: var(--texto-suave); }
 .barra-status { margin-top: auto; background: var(--branco); border-top: 1px solid var(--borda); padding: .6rem 1.75rem; font-size: .85rem; color: var(--texto-suave); display: flex; gap: 1.5rem; flex-wrap: wrap; }
+.conciliacao-controles { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.conciliacao-controles .campo { min-width: 12rem; margin: 0; }
+.conciliacao-controles select, .dlg-corpo textarea { width: 100%; border: 2px solid var(--borda); border-radius: var(--raio); padding: .55rem .75rem; color: var(--grafite); background: var(--branco); font: 500 .95rem var(--fonte); }
+.conciliacao-controles select { min-height: 2.9rem; }
+.conciliacao-controles .btn { margin-bottom: .05rem; }
+#dlg-recusa { width: min(58rem, calc(100vw - 2rem)); max-height: 92vh; padding: 0; border: 1px solid var(--borda); border-radius: .75rem; color: var(--grafite); box-shadow: 0 12px 40px rgba(15, 23, 42, .25); }
+#dlg-recusa::backdrop { background: rgba(15, 23, 42, .58); }
+#dlg-recusa .dlg-topo { padding: .9rem 1.2rem; background: var(--azul-marinho); color: var(--branco); font-weight: 800; }
+#dlg-recusa .dlg-corpo { padding: 1rem 1.2rem; overflow: auto; max-height: calc(92vh - 8rem); }
+#dlg-recusa .dlg-acoes { display: flex; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; padding: .75rem 1.2rem; border-top: 1px solid var(--borda); }
+.recusa-json { max-height: 16rem; overflow: auto; padding: .8rem; border: 1px solid var(--borda); border-radius: var(--raio); background: #F1F5F9; white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.4 var(--fonte-mono); }
+.recusa-editor { min-height: 14rem; resize: vertical; font: .8rem/1.45 var(--fonte-mono) !important; }
+.recusa-historico { max-height: 12rem; overflow: auto; padding-left: 1.4rem; }
+.recusa-historico li { margin: .35rem 0; overflow-wrap: anywhere; }
+.conciliacao-controles + .painel { overflow-x: auto; }
 @media (max-width: 900px) { .erp { grid-template-columns: 1fr; } .barra-lateral { flex-direction: row; flex-wrap: wrap; align-items: center; } .nav { grid-auto-flow: column; overflow-x: auto; } }
 
 /* ==========================================================================

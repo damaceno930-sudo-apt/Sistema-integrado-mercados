@@ -1,12 +1,23 @@
 import json
+import logging
 import os
+import re
+import secrets
+import signal
 import sqlite3
 import threading
 import uuid
 from pathlib import Path
 from urllib import error, request
-from flask import Flask, jsonify, render_template, request as freq
-from urllib.parse import urlencode
+from flask import Flask, jsonify, make_response, render_template, request as freq
+from urllib.parse import urlencode, urlsplit
+
+logger = logging.getLogger(__name__)
+
+
+def _ajustar_permissao_local(caminho: str | Path, modo: int) -> None:
+    if os.name != "nt":
+        Path(caminho).chmod(modo)
 
 
 def obter_pasta_pdv() -> Path:
@@ -15,7 +26,8 @@ def obter_pasta_pdv() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA", r"C:\ProgramData")) / "SistemaIntegradoPDV"
     else:
         base = Path.home() / ".config" / "sistema-integrado-pdv"
-    base.mkdir(parents=True, exist_ok=True)
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _ajustar_permissao_local(base, 0o700)
     return base
 
 
@@ -85,6 +97,7 @@ class FilaOfflineLocal:
                 """
             )
             conn.commit()
+        _ajustar_permissao_local(self.db_path, 0o600)
 
     def enfileirar(self, uuid_local: str, payload: dict) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -186,11 +199,21 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
     }
     if not cfg_path.exists():
         cfg_path.write_text(json.dumps(cfg_padrao, indent=2, ensure_ascii=False), encoding="utf-8")
-        try:
-            cfg_path.chmod(0o600)  # o arquivo guarda a senha do terminal
-        except OSError:
-            pass
+    _ajustar_permissao_local(cfg_path, 0o600)
     cfg = {**cfg_padrao, **json.loads(cfg_path.read_text(encoding="utf-8"))}
+    url_servidor = str(cfg.get("servidor_lan_url") or "").rstrip("/")
+    parsed_url = urlsplit(url_servidor)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username or parsed_url.password:
+        raise ValueError("servidor_lan_url deve ser uma URL HTTP(S) válida, sem credenciais embutidas.")
+    cfg["servidor_lan_url"] = url_servidor
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", str(cfg.get("terminal_id") or "")):
+        raise ValueError("terminal_id inválido em config_pdv.json.")
+    senha_env = os.environ.get("PDV_SENHA_TERMINAL")
+    senha_config = str(cfg.get("senha_terminal") or "")
+    if senha_env is not None:
+        cfg["senha_terminal"] = senha_env
+    elif senha_config:
+        logger.warning("Credencial PDV está no arquivo de configuração; migre a senha para PDV_SENHA_TERMINAL.")
     fila = FilaOfflineLocal(str(pasta_pdv / "fila_pdv.db"))
     sessao = SessaoServidor(cfg["servidor_lan_url"], cfg["usuario_terminal"], cfg["senha_terminal"], cfg["terminal_id"])
 
@@ -201,6 +224,7 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
     )
 
     parar_sync = threading.Event()
+    token_local = secrets.token_urlsafe(32)
 
     def _sync_bg():
         while not parar_sync.is_set():
@@ -208,7 +232,7 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
                 if fila.pendentes():
                     fila.sincronizar(cfg["servidor_lan_url"], sessao=sessao)
             except Exception:
-                pass
+                logger.exception("Falha inesperada no ciclo de sincronização do PDV.")
             parar_sync.wait(intervalo_sync_seg)
 
     thread_sync = None
@@ -222,9 +246,35 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
     app.extensions["pdv_sync_stop_event"] = parar_sync
     app.extensions["pdv_sync_thread"] = thread_sync
 
+    def encerrar_sync(timeout_seg: float = 5.0) -> bool:
+        parar_sync.set()
+        if thread_sync is None or thread_sync is threading.current_thread():
+            return True
+        thread_sync.join(timeout=max(0.0, float(timeout_seg)))
+        return not thread_sync.is_alive()
+
+    app.extensions["pdv_sync_shutdown"] = encerrar_sync
+
+    @app.before_request
+    def _proteger_api_local():
+        if not freq.path.startswith("/api/") or freq.url_rule is None:
+            return None
+        origin = freq.headers.get("Origin")
+        if origin and origin.rstrip("/") != freq.host_url.rstrip("/"):
+            return jsonify({"erro": "Origem não autorizada para o cliente PDV local."}), 403
+        fornecido = freq.cookies.get("pdv_local_session", "")
+        if not secrets.compare_digest(fornecido, token_local):
+            return jsonify({"erro": "Abra o cliente PDV local para iniciar uma sessão."}), 403
+        return None
+
     @app.get("/")
     def index():
-        return render_template("pdv.html", modo="terminal", terminal=cfg["terminal_id"])
+        resposta = make_response(render_template("pdv.html", modo="terminal", terminal=cfg["terminal_id"]))
+        resposta.set_cookie(
+            "pdv_local_session", token_local, httponly=True, secure=freq.is_secure,
+            samesite="Strict", path="/", max_age=8 * 60 * 60,
+        )
+        return resposta
 
     @app.after_request
     def _cabecalhos_de_seguranca(resp):
@@ -328,4 +378,15 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
 
 
 if __name__ == "__main__":
-    criar_cliente_pdv().run(host="127.0.0.1", port=8081, debug=False)
+    app = criar_cliente_pdv()
+
+    def _interromper(signum, _frame):
+        raise SystemExit(128 + int(signum))
+
+    signal.signal(signal.SIGTERM, _interromper)
+    signal.signal(signal.SIGINT, _interromper)
+    try:
+        app.run(host="127.0.0.1", port=8081, debug=False)
+    finally:
+        if not app.extensions["pdv_sync_shutdown"](timeout_seg=5.0):
+            logger.warning("A sincronização do PDV ainda estava em andamento após o tempo de encerramento.")

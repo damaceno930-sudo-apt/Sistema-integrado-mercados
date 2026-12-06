@@ -1,0 +1,31 @@
+[Unit]
+Description=Cliente PDV local — Sistema Integrado Mercados
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sistema-pdv
+Group=sistema-pdv
+Environment=HOME=/var/lib/sistema-integrado-pdv
+EnvironmentFile=-/etc/default/sistema-integrado-pdv
+WorkingDirectory=/opt/sistema-integrado-mercados
+ExecStart=/usr/local/bin/mercado-cliente-pdv
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+UMask=0077
+StateDirectory=sistema-integrado-pdv
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/sistema-integrado-pdv
+
+[Install]
+WantedBy=multi-user.target

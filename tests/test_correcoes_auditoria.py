@@ -401,6 +401,7 @@ class TestClientePdv(unittest.TestCase):
             else:
                 os.environ["HOME"] = antigo
         c = app.test_client()
+        c.get("/")
         r = c.get("/api/pdv/status")
         self.assertEqual(r.status_code, 200)
         self.assertFalse(r.get_json()["servidor_online"])

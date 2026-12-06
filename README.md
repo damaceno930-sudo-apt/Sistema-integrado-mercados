@@ -2,13 +2,23 @@
 
 Arquitetura 100% offline-first em rede local (LAN) com Python, Flask e SQLite 3 (WAL + Foreign Keys).
 
-## Como rodar os testes e gerar o pacote .deb no Linux
+## Testes e instalação no Linux
 
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests -p "test_*.py" -v
 ./scripts/build_deb.sh
 sudo dpkg -i dist/sistema-integrado-mercados_1.2.1_*.deb
 ```
+
+O build remove somente sua área temporária (`build/deb_pkg`) e substitui o `.deb` da mesma versão; não limpa os demais arquivos de `dist`. O pacote instala `mercado-cliente-pdv.service`, que inicia o cliente com o usuário de sistema `sistema-pdv` e mantém configuração/fila em `/var/lib/sistema-integrado-pdv`. A instalação e o upgrade não apagam essa pasta nem `/etc/default/sistema-integrado-pdv`. A página do caixa é local e deve ser aberta no navegador do terminal em `http://127.0.0.1:8081`; o serviço não abre navegador nem configura modo kiosk.
+
+Depois de instalar, configure o servidor e o identificador em `/var/lib/sistema-integrado-pdv/.config/sistema-integrado-pdv/config_pdv.json`. Configure a senha da conta terminal no arquivo root-only `/etc/default/sistema-integrado-pdv` como `PDV_SENHA_TERMINAL=...` e reinicie o serviço com `sudo systemctl restart mercado-cliente-pdv`. O cliente ainda aceita `senha_terminal` no JSON por compatibilidade, mas registre-a por variável de ambiente para evitar mantê-la em texto claro nesse arquivo. O token de sessão do servidor permanece apenas em memória.
+
+Logs do serviço: `journalctl -u mercado-cliente-pdv`. Para parar e iniciar, use `sudo systemctl stop mercado-cliente-pdv` e `sudo systemctl start mercado-cliente-pdv`. A remoção do pacote para o serviço, mas mantém a configuração e a fila; remova-as manualmente somente se não precisar mais recuperar vendas pendentes/recusadas. O serviço local escuta apenas em loopback. HTTP para o servidor LAN continua configurável por compatibilidade; use HTTPS com certificado confiável para operação em redes não isoladas e valide essa configuração no ambiente real.
+
+## Migrações SQLite
+
+`database/schema.sql` é o bootstrap das tabelas legadas. Alterações posteriores do banco devem ser arquivos sequenciais `database/migrations/NNNN_descricao.sql`. O `DatabaseManager` aplica cada arquivo sob `BEGIN IMMEDIATE`, registra nome e checksum em `schema_migrations` na mesma transação e recusa inicialização se uma migração já aplicada tiver sido editada. Após restaurar um backup, a aplicação reaplica o bootstrap e as migrações pendentes; o teste de restauração deve permanecer parte da suíte. Não edite migrações já aplicadas: crie uma nova versão aditiva.
 
 ## Login e permissões (1.1.0)
 
@@ -23,8 +33,7 @@ Toda rota `/api/*` exige login, exceto `GET /api/status`, `POST /api/login` e a 
    troca a senha (mín. 6 caracteres; encerra as outras sessões).
 4. Cada rota exige a permissão da lista em `servidor_lan/app.py` (`PERMISSAO_POR_ENDPOINT`).
    Rota que não estiver listada é negada por padrão.
-5. **PDV:** em `config_pdv.json` preencha `usuario_terminal` e `senha_terminal` (usuário com `PDV_VENDA`).
-   Sem isso, as vendas ficam na fila local até o terminal conseguir entrar.
+5. **PDV:** em `config_pdv.json` preencha `usuario_terminal` (conta com `PDV_VENDA`) e `terminal_id`. No pacote Linux, a senha deve ser provisionada por `PDV_SENHA_TERMINAL` em `/etc/default/sistema-integrado-pdv`; instalações antigas ainda podem usar `senha_terminal` no JSON. Sem credenciais válidas, a fila permanece no terminal e sincroniza após corrigir o acesso.
 
 ## Identidade visual e telas (1.2.1)
 

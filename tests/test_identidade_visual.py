@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -12,6 +13,7 @@ import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from database.db_manager import DatabaseManager
 from modules.configuracoes.service import ConfiguracoesService
@@ -171,7 +173,11 @@ class TestPaginas(BaseServidor):
         c = self.app.test_client()
         for url in ["/static/css/identidade.css", "/static/img/logo-icone.svg", "/static/js/nucleo.js",
                     "/static/js/comum.js", "/static/js/pdv.js", "/static/js/erp.js", "/static/js/login.js"]:
-            self.assertEqual(c.get(url).status_code, 200, url)
+            resposta = c.get(url)
+            try:
+                self.assertEqual(resposta.status_code, 200, url)
+            finally:
+                resposta.close()
 
     def test_terminal_da_url_e_sanitizado(self):
         c = self.app.test_client()
@@ -268,6 +274,7 @@ class TestPaginas(BaseServidor):
                 "senha_terminal": "senha-caixa",
             }), encoding="utf-8")
             cliente_local = pdv_app.criar_cliente_pdv(iniciar_sync=False).test_client()
+            cliente_local.get("/")
         finally:
             if home_original is None:
                 os.environ.pop("HOME", None)
@@ -344,6 +351,7 @@ class TestPaginas(BaseServidor):
             }), encoding="utf-8")
             app_inicial = pdv_app.criar_cliente_pdv(iniciar_sync=False)
             cliente = app_inicial.test_client()
+            cliente.get("/")
             payload = {
                 "uuid_local": "a2345678-1234-4234-9234-123456789abc",
                 "terminal_id": "CAIXA-01",
@@ -500,6 +508,7 @@ class TestClientePdvModoTerminal(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cabecalhos_recebidos = []
+        self.senhas_recebidas = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -510,7 +519,11 @@ class TestClientePdvModoTerminal(unittest.TestCase):
                 self.wfile.write(json.dumps(corpo).encode())
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                corpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                try:
+                    outer.senhas_recebidas.append(json.loads(corpo.decode()).get("senha"))
+                except Exception:
+                    pass
                 self._resp(200, {"token": "TK"})
 
             def do_GET(self):
@@ -533,7 +546,7 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         self.httpd.server_close()
         self.tmp.cleanup()
 
-    def criar_app(self, usuario="caixa", url=None):
+    def criar_app(self, usuario="caixa", url=None, iniciar_sync=False, intervalo_sync=5.0):
         from cliente_pdv import pdv_app
         pasta = Path(self.tmp.name) / ".config" / "SistemaIntegradoPDV"
         antigo = os.environ.get("HOME")
@@ -543,12 +556,18 @@ class TestClientePdvModoTerminal(unittest.TestCase):
             (pasta_real / "config_pdv.json").write_text(json.dumps({
                 "servidor_lan_url": url or self.url, "terminal_id": "CAIXA-02",
                 "usuario_terminal": usuario, "senha_terminal": "segredo"}), encoding="utf-8")
-            return pdv_app.criar_cliente_pdv(iniciar_sync=False)
+            return pdv_app.criar_cliente_pdv(iniciar_sync=iniciar_sync, intervalo_sync_seg=intervalo_sync)
         finally:
             if antigo is None:
                 os.environ.pop("HOME", None)
             else:
                 os.environ["HOME"] = antigo
+
+    def cliente_local(self, app):
+        cliente = app.test_client()
+        resposta = cliente.get("/")
+        self.assertEqual(resposta.status_code, 200)
+        return cliente
 
     def test_pagina_inicial_em_modo_terminal_com_marca(self):
         r = self.criar_app().test_client().get("/")
@@ -558,7 +577,11 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         self.assertIn('data-terminal="CAIXA-02"', html)
         self.assertIn("PDV Frente de Loja", html)
         self.assertIn("script-src 'self'", r.headers["Content-Security-Policy"])
-        self.assertEqual(self.criar_app().test_client().get("/static/js/pdv.js").status_code, 200)
+        resposta_static = self.criar_app().test_client().get("/static/js/pdv.js")
+        try:
+            self.assertEqual(resposta_static.status_code, 200)
+        finally:
+            resposta_static.close()
 
     def test_cliente_local_nao_expoe_rotas_da_retaguarda_erp(self):
         app = self.criar_app()
@@ -580,7 +603,7 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         fila.enfileirar("RECUSADA-01", {"uuid_local": "RECUSADA-01"})
         fila.rejeitar("RECUSADA-01", "HTTP 400")
 
-        cliente = app.test_client()
+        cliente = self.cliente_local(app)
         resposta = cliente.get("/api/pdv/fila")
         detalhes = cliente.get("/api/pdv/fila/recusadas")
         html = cliente.get("/").get_data(as_text=True)
@@ -597,7 +620,7 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         self.assertIn('aria-live="polite"', html)
 
     def test_consulta_e_repassada_ao_servidor_com_o_token_do_terminal(self):
-        c = self.criar_app().test_client()
+        c = self.cliente_local(self.criar_app())
         r = c.get("/api/produtos/consulta?codigo=7891000100103")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()["descricao"], "Arroz")
@@ -605,17 +628,106 @@ class TestClientePdvModoTerminal(unittest.TestCase):
         self.assertEqual(c.get("/api/produtos/consulta?codigo=0000").status_code, 404)
 
     def test_servidor_fora_do_ar_responde_503_em_json(self):
-        c = self.criar_app(url="http://127.0.0.1:9").test_client()
+        c = self.cliente_local(self.criar_app(url="http://127.0.0.1:9"))
         r = c.get("/api/produtos/consulta?codigo=1")
         self.assertEqual(r.status_code, 503)
         self.assertIn("erro", r.get_json())
+
+    def test_arquivos_locais_com_credenciais_e_fila_sao_privados_no_posix(self):
+        if os.name == "nt":
+            self.skipTest("permissões POSIX não se aplicam ao Windows")
+
+        self.criar_app()
+        pasta = Path(self.tmp.name) / ".config" / "sistema-integrado-pdv"
+        config = pasta / "config_pdv.json"
+        fila = pasta / "fila_pdv.db"
+        self.assertEqual(stat.S_IMODE(pasta.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(fila.stat().st_mode), 0o600)
+
+    def test_api_local_exige_sessao_cookie_e_bloqueia_origem_externa(self):
+        app = self.criar_app()
+        cliente = app.test_client()
+        sem_sessao = cliente.get("/api/pdv/fila")
+        self.assertEqual(sem_sessao.status_code, 403)
+        home = cliente.get("/")
+        cookie = home.headers.get("Set-Cookie", "")
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertEqual(cliente.get("/api/pdv/fila").status_code, 200)
+        externa = cliente.get("/api/pdv/fila", headers={"Origin": "http://site-malicioso.example"})
+        self.assertEqual(externa.status_code, 403)
+
+    def test_senha_de_terminal_por_ambiente_tem_precedencia_sobre_config_json(self):
+        from cliente_pdv import pdv_app
+
+        antigo = os.environ.get("PDV_SENHA_TERMINAL")
+        os.environ["PDV_SENHA_TERMINAL"] = "segredo-provisionado"
+        try:
+            cliente = self.cliente_local(self.criar_app()).get("/api/produtos/consulta?codigo=7891000100103")
+        finally:
+            if antigo is None:
+                os.environ.pop("PDV_SENHA_TERMINAL", None)
+            else:
+                os.environ["PDV_SENHA_TERMINAL"] = antigo
+        self.assertEqual(cliente.status_code, 200)
+        self.assertEqual(self.senhas_recebidas[-1], "segredo-provisionado")
+
+    def test_configuracao_corrompida_falha_sem_substituir_o_arquivo(self):
+        from cliente_pdv import pdv_app
+
+        caminho_config = Path(self.tmp.name) / ".config" / "sistema-integrado-pdv" / "config_pdv.json"
+        caminho_config.parent.mkdir(parents=True, exist_ok=True)
+        caminho_config.write_text("{ JSON incompleto", encoding="utf-8")
+        antigo = os.environ.get("HOME")
+        os.environ["HOME"] = self.tmp.name
+        try:
+            with self.assertRaises(json.JSONDecodeError):
+                pdv_app.criar_cliente_pdv(iniciar_sync=False)
+        finally:
+            if antigo is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = antigo
+        self.assertEqual(caminho_config.read_text(encoding="utf-8"), "{ JSON incompleto")
+
+    def test_worker_registra_falha_inesperada_e_pode_ser_encerrado(self):
+        from cliente_pdv import pdv_app
+
+        falha_ocorreu = threading.Event()
+
+        def falhar_leitura_da_fila():
+            falha_ocorreu.set()
+            raise RuntimeError("falha simulada")
+
+        with patch.object(pdv_app.FilaOfflineLocal, "pendentes", side_effect=falhar_leitura_da_fila):
+            with self.assertLogs("cliente_pdv.pdv_app", level="ERROR") as registros:
+                app = self.criar_app(iniciar_sync=True, intervalo_sync=0.01)
+                try:
+                    self.assertTrue(falha_ocorreu.wait(2))
+                finally:
+                    self.assertTrue(app.extensions["pdv_sync_shutdown"](timeout_seg=2))
+
+        self.assertFalse(app.extensions["pdv_sync_thread"].is_alive())
+        self.assertTrue(any("Falha inesperada no ciclo de sincronização do PDV." in msg for msg in registros.output))
+
+
+def _opcoes_lancamento_chromium() -> dict[str, str]:
+    executavel = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+    if executavel and Path(executavel).is_file():
+        return {"executable_path": executavel}
+    for nome in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        executavel = shutil.which(nome)
+        if executavel:
+            return {"executable_path": executavel}
+    return {}
 
 
 def _navegador_disponivel() -> bool:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            b = p.chromium.launch()
+            b = p.chromium.launch(**_opcoes_lancamento_chromium())
             b.close()
         return True
     except Exception:
@@ -638,7 +750,7 @@ class TestTelasNoNavegador(BaseServidor):
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         from playwright.sync_api import sync_playwright
         self.pw = sync_playwright().start()
-        self.browser = self.pw.chromium.launch()
+        self.browser = self.pw.chromium.launch(**_opcoes_lancamento_chromium())
         self.ctx = self.browser.new_context(viewport={"width": 1366, "height": 768}, locale="pt-BR")
         self.pagina = self.ctx.new_page()
         self.erros = []
@@ -698,9 +810,25 @@ class TestTelasNoNavegador(BaseServidor):
         self.espera("#versao").to_contain_text("v1.")
         self.assertEqual(self.erros, [])
 
+    def test_gerente_abre_tela_de_conciliacao_e_consulta_payload_original(self):
+        uuid_local = "62345678-1234-4234-9234-123456789abc"
+        caixa = self.cliente("caixa", "senha-caixa")
+        resposta = caixa.post("/api/pdv/finalizar", json={
+            "uuid_local": uuid_local, "terminal_id": "CAIXA-01", "itens": [], "pagamentos": [], "troco": 0,
+        })
+        self.assertEqual(resposta.status_code, 400, resposta.get_json())
+        self.entrar("ger", "senha-ger")
+        self.espera("#nav-conciliacao").to_be_visible()
+        self.espera("#recusas-corpo").to_contain_text(uuid_local)
+        self.pagina.locator("#recusas-corpo button").click()
+        self.espera("#dlg-recusa").to_be_visible()
+        self.espera("#recusa-original").to_contain_text(uuid_local)
+        self.assertEqual(self.erros, [])
+
     def test_erp_sem_permissao_de_relatorios_avisa(self):
         self.entrar("caixa", "senha-caixa")
         self.espera("#painel-aviso").to_contain_text("não tem acesso")
+        self.espera("#nav-conciliacao").to_be_hidden()
 
     def test_erp_sem_login_vai_para_a_tela_de_login(self):
         self.pagina.goto(self.base + "/erp")
@@ -768,6 +896,12 @@ class TestTelasNoNavegador(BaseServidor):
         self.espera("#total-valor").to_have_text("R$ 50,40")
         self.espera("#leitor").to_be_focused()
 
+        p.keyboard.press("F8")                                                       # confirmar sem perder a venda ao voltar
+        self.espera("#dlg-cancelar-venda").to_be_visible()
+        p.click('[data-fechar="dlg-cancelar-venda"]')
+        self.espera("#dlg-cancelar-venda").to_be_hidden()
+        self.espera("#total-valor").to_have_text("R$ 50,40")
+
         p.keyboard.press("F10")                                                      # pagamento em dinheiro com troco
         self.espera("#dlg-pagamento").to_be_visible()
         self.espera("#pg-total").to_have_text("R$ 50,40")
@@ -786,9 +920,9 @@ class TestTelasNoNavegador(BaseServidor):
         self.assertEqual(venda["status"], "FINALIZADA")
 
         p.keyboard.press("Escape")
-        p.keyboard.press("F8")                                                       # cancelar venda
-        self.espera("#dlg-cancelar-venda").to_be_visible()
-        p.click("#form-cancelar-venda button[type=submit]")
+        p.keyboard.press("F8")                                                       # venda finalizada não pode ser cancelada como rascunho
+        self.espera("#dlg-cancelar-venda").to_be_hidden()
+        self.espera("#aviso-texto").to_contain_text("Não há venda em andamento.")
         self.espera("#total-valor").to_have_text("R$ 0,00")
         self.espera("#estado-venda").to_have_text("CAIXA LIVRE")
         self.assertEqual(self.erros, [])

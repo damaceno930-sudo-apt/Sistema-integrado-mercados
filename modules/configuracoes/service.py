@@ -35,6 +35,7 @@ class ConfiguracoesService:
         "CREDIARIO_BLOQUEAR": "Bloquear ou desbloquear crediário de clientes",
         "FINANCEIRO_BAIXAR": "Dar baixa em contas a pagar e receber",
         "CADASTROS_GERAIS": "Cadastrar/editar produtos, clientes e listas de preço",
+        "PDV_VENDAS_CONCILIAR": "Consultar, corrigir, reenviar e encerrar vendas recusadas do PDV",
         "ADMIN_USUARIOS": "Gerenciar usuários e permissões de acesso",
         "ADMIN_BACKUP_DADOS": "Realizar backups SQLite e importar/exportar CSV",
         "RELATORIOS_VER": "Ver o painel gerencial (vendas do dia, estoque crítico) e relatórios",

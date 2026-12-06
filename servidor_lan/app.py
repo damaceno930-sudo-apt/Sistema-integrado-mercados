@@ -18,6 +18,7 @@ from modules.pagamentos.service import PagamentosError, PagamentosService
 from modules.configuracoes.service import ConfiguracoesError, ConfiguracoesService
 from modules.pdv.routes import criar_blueprint as criar_blueprint_pdv
 from modules.pdv.service import PdvService
+from modules.pdv.reconciliacao_service import ReconciliacaoPdvService
 
 
 def obter_pasta_dados_servidor() -> Path:
@@ -50,6 +51,11 @@ ENDPOINTS_SO_LOGIN = {"ficha_cliente", "logout", "quem_sou_eu", "trocar_minha_se
 PERMISSAO_POR_ENDPOINT = {
     "pdv_api.consulta_produto": "PDV_VENDA",
     "pdv_api.finalizar_venda": "PDV_VENDA",
+    "pdv_api.listar_recusas": "PDV_VENDAS_CONCILIAR",
+    "pdv_api.obter_recusa": "PDV_VENDAS_CONCILIAR",
+    "pdv_api.corrigir_recusa": "PDV_VENDAS_CONCILIAR",
+    "pdv_api.reprocessar_recusa": "PDV_VENDAS_CONCILIAR",
+    "pdv_api.encerrar_recusa": "PDV_VENDAS_CONCILIAR",
     "painel_resumo": "RELATORIOS_VER",
     "estoque_devolucao": "ESTOQUE_DEVOLUCAO",
     "estornar_pagamento": "PAGAMENTO_ESTORNO",
@@ -91,6 +97,7 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     pag_svc = PagamentosService(db)
     cfg_svc = ConfiguracoesService(db)
     pdv_svc = PdvService(db)
+    reconciliacao_svc = ReconciliacaoPdvService(db, pdv_svc)
     auth_svc = ServicoAutenticacao(db)
     painel_svc = ServicoPainel(db)
 
@@ -99,7 +106,7 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
         template_folder=str(base_dir / "templates"),
         static_folder=str(base_dir / "static"),
     )
-    app.register_blueprint(criar_blueprint_pdv(cad_svc, pdv_svc))
+    app.register_blueprint(criar_blueprint_pdv(cad_svc, pdv_svc, reconciliacao_svc))
 
     @app.before_request
     def _exigir_login_e_permissao():
