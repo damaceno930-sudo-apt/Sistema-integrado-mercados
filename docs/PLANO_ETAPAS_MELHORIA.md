@@ -8,8 +8,8 @@
 
 - A venda do PDV já grava venda, itens, pagamento em dinheiro, baixa de estoque e Kardex em transação; o UUID local fornece idempotência.
 - O cliente PDV separado já mantém fila SQLite local, sincroniza em segundo plano e mostra contagens/recusas. Há teste com reinício de processos reais de teste, além de testes da interface Chromium.
-- Está implementado localmente o fluxo central de vendas recusadas: payload original, correções versionadas, justificativas, trilha de eventos, permissão `PDV_VENDAS_CONCILIAR`, reenvio transacional e proteção contra conflito de UUID. A suíte mais recente informada passou com 117 testes, incluindo Chromium/E2E; esta revisão deverá repetir testes após as mudanças.
-- As alterações da conciliação e do trabalho anterior estão na branch `feat/monolito-modular-pdv`, ainda locais neste início. O pedido atual autoriza sincronizar a branch com GitHub somente após as fases 0, 1 e 2 estarem concluídas e verificadas. Não há autorização para mesclar à `main`.
+- Está implementado o fluxo central de vendas recusadas: payload original, correções versionadas, justificativas, trilha de eventos, permissão `PDV_VENDAS_CONCILIAR`, reenvio transacional e proteção contra conflito de UUID. O baseline informado antes deste ciclo era 117 testes; após as alterações, 130 testes passaram, incluindo Chromium/E2E.
+- As fases 0–2 foram concluídas e sincronizadas na branch `feat/monolito-modular-pdv`, commit `401df14`. O PR #1 continua aberto para `main`; não foi feito merge.
 - O checkout aceita somente dinheiro. A autorização eletrônica existente é simulada e não deve ser tratada como liquidação real.
 
 ## Fase 0 — Plano, baseline e gestão de mudanças
@@ -22,7 +22,7 @@
 - [x] Executar e registrar a suíte completa e as verificações de sintaxe/diff antes e depois das mudanças.
 - [x] Introduzir migrações SQLite versionadas, aditivas e transacionais, com teste de atualização de um banco anterior e de backup/restore.
 - [x] Preservar contratos HTTP e dados existentes; documentar como aplicar/inspecionar migrações.
-- [ ] Após fechar as fases 0–2 e executar os gates, sincronizar branch e PR existente com o GitHub; não fazer merge.
+- [x] Após fechar as fases 0–2 e executar os gates, sincronizar branch e PR existente com o GitHub; não fazer merge.
 
 ### Critérios de aceite
 
@@ -83,19 +83,25 @@ A conclusão de software não equivale à homologação em loja. Instalação li
 
 ## Fase 3 — Pagamentos seguros
 
-**Aguardando conclusão das fases 0–2 e decisões sobre provedores/meios.** Definir estados pendente/aprovado/recusado/timeout/cancelado/estornado, correlação com venda, idempotência, repetição, conciliação e comportamento quando venda e pagamento têm resultados incertos. Nenhum meio eletrônico será habilitado com base em endpoint de simulação.
+**Estado técnico verificado:** o checkout aceita somente dinheiro. Há um endpoint de autorização eletrônica simulado que sempre responde como aprovado e fabrica referência/NSU; não persiste uma transação nem consulta provedor. `venda_pagamentos` ainda não tem referência idempotente externa ou histórico de estados. Portanto, esse endpoint não deve habilitar PIX/cartões.
+
+**Próximo passo bloqueado por decisões de negócio:** escolher provedor/meios e equipamento, definir quando a venda/estoque se tornam definitivos, timeout/resultado desconhecido e política de consulta/reconciliação, além de cancelamento/estorno e permissões. A implementação deve distinguir pendente/aprovado/recusado/timeout/cancelado/estornado, correlacionar a venda e o pagamento, usar idempotência e não manter transação SQLite aberta durante chamada de rede.
 
 **Aceite:** testes de sucesso, recusa, timeout, repetição e cancelamento/estorno; cada pagamento consultável por referência; nenhuma falsa indicação de liquidação.
 
 ## Fase 4 — Sessão de caixa e fechamento
 
-Definir se a sessão é por terminal ou operador, abertura e valor inicial, fechamento, esperado/contado/diferença por meio, justificativas, permissões, reabertura e eventual sangria/suprimento. Vincular vendas a sessões com regras explícitas.
+**Estado técnico verificado:** existem as tabelas `caixas_sessoes` e `caixas_movimentos` e permissões declaradas, mas não há ciclo funcional de abertura/fechamento associado a rotas. A finalização do PDV não associa nem valida `sessao_caixa_id`; o campo em vendas é anulável. Ainda não há totais de fechamento por meio.
+
+**Próximo passo bloqueado por decisões de negócio:** definir escopo da sessão (terminal, operador ou combinação), abertura/valor inicial, totais esperados e contados por meio, diferenças/justificativa, reabertura, sangria/suprimento, permissões e tratamento de vendas offline sincronizadas após o fechamento. Só então vincular cada venda à sessão resolvida pelo servidor.
 
 **Aceite:** totais reproduzíveis a partir das transações; nenhuma venda atribuída silenciosamente a sessão inexistente/fechada; trilha de ações e permissões testadas.
 
 ## Fase 5 — Compras, recebimento, estoque e relatórios
 
-Confirmar primeiro quais cadastros de fornecedor/compras existentes devem ser reutilizados. Especificar pedido, recebimento parcial, divergência, devolução, unidade/custo e vínculo financeiro separado. Depois priorizar consulta Kardex, ajustes motivados, estoque mínimo e relatórios reconciliáveis. Lotes/validade/FEFO só entram se a operação confirmar a necessidade de perecíveis.
+**Estado técnico verificado:** não há cadastro normalizado de fornecedores nem tabelas de compras/itens/recebimentos. `contas_pagar` guarda nome livre de fornecedor e não se vincula a recebimento; `produtos`, `estoque_kardex` e o serviço financeiro existente podem ser reutilizados. Não há lotes/validade.
+
+**Próximo passo bloqueado por decisões de negócio:** confirmar fonte/cadastro de fornecedores; estados de pedido e recebimento parcial; divergência/devolução e conversões de unidade; quando nasce a conta a pagar; regras de custo e inventário/ajuste. Evitar obrigação financeira duplicada; incluir lote/validade/FEFO somente se a operação confirmar perecíveis.
 
 **Aceite:** recebimentos e movimentos atômicos; divergências visíveis; sem obrigação financeira duplicada; relatórios reconciliados com registros de origem; auditoria e permissões testadas.
 
