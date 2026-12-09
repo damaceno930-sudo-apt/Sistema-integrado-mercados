@@ -60,6 +60,25 @@ mantendo o nome.
   **F8** cancela a venda; **F10** pagamento em dinheiro com troco. A finalização é registrada em `POST /api/pdv/finalizar`: o servidor recalcula os preços, valida o limite de desconto do vendedor vinculado ao usuário, bloqueia estoque insuficiente e grava venda, itens, pagamento e baixa no Kardex em uma única transação. Reenvios com o mesmo `uuid_local` não duplicam a venda. Nesta versão, somente dinheiro está habilitado; PIX, débito e crédito continuam indisponíveis até integração real.
 - Bip agudo ao ler, grave no erro. O campo do leitor mantém o foco o tempo todo.
 
+**Gaveta de dinheiro via impressora (experimental, desativada por padrão):** o cliente local pode enviar um pulso ESC/POS `ESC p` para cada linha de pagamento após a venda ser concluída no servidor ou aceita na fila offline. A configuração fica no objeto `gaveta` de `config_pdv.json`; por segurança, mantenha `"ativa": false` até confirmar no manual do modelo da impressora a compatibilidade ESC/POS, pino e duração do pulso, e validar a conexão real da gaveta. Exemplo somente após essa confirmação:
+
+```json
+"gaveta": {
+  "ativa": true,
+  "modo": "tcp_raw",
+  "host": "192.168.1.50",
+  "porta": 9100,
+  "pino": 0,
+  "pulso_ligado_ms": 100,
+  "pulso_desligado_ms": 100,
+  "timeout_seg": 2
+}
+```
+
+Também existe `"modo": "device_raw"` para dispositivo de impressora USB Linux em `/dev/usb/lpN`. Impressoras USB sem esse dispositivo podem exigir driver ou fila CUPS, não suportados pelo acionador atual. O PDV registra uma tentativa por linha de pagamento com chave determinística derivada do UUID da venda; reenvios não repetem o pulso. Em timeout não há repetição automática e o estado é `RESULTADO_DESCONHECIDO`. A resposta `COMANDO_ENVIADO` confirma apenas o envio do pulso, nunca a abertura física. Não houve homologação de impressora/gaveta.
+
+O campo `valor_recebido_dinheiro` é registrado no payload e validado para ser igual ao total da venda mais o troco. O pagamento contabilizado no caixa permanece o total líquido da venda; a quantia entregue não é somada novamente ao caixa.
+
 **Segurança das telas:** nada de script ou estilo dentro das páginas; o servidor envia uma política (CSP) que só aceita
 arquivos do próprio servidor. Textos vindos do banco (nome de produto etc.) entram na tela como texto, nunca como HTML.
 

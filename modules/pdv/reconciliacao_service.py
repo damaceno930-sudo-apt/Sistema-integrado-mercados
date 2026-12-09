@@ -20,7 +20,7 @@ class ReconciliacaoPdvService:
     MAX_TEXTO = 500
     STATUS_VALIDOS = {"ABERTA", "CONCILIADA", "RESOLVIDA_SEM_REENVIO"}
     CAMPOS_PAYLOAD = {
-        "uuid_local", "terminal_id", "cpf_consumidor", "itens", "pagamentos",
+        "uuid_local", "terminal_id", "sessao_caixa_id", "cpf_consumidor", "itens", "pagamentos",
         "total", "troco", "desconto_percentual",
     }
     CAMPOS_ITEM = {"produto_id", "codigo", "descricao", "quantidade", "preco_unitario"}
@@ -266,7 +266,7 @@ class ReconciliacaoPdvService:
     def _payload_compativel_com_venda(conn, venda_id: int, payload: dict) -> bool:
         """Detecta se um UUID já usado aponta para a mesma venda, não para um conteúdo alterado."""
         venda = conn.execute(
-            "SELECT terminal_id, desconto_percentual, troco FROM vendas WHERE id=?", (int(venda_id),)
+            "SELECT terminal_id, sessao_caixa_id, desconto_percentual, troco FROM vendas WHERE id=?", (int(venda_id),)
         ).fetchone()
         if not venda or str(venda["terminal_id"]) != str(payload.get("terminal_id")):
             return False
@@ -293,6 +293,7 @@ class ReconciliacaoPdvService:
         return (
             itens_esperados == itens_registrados
             and pagamentos_esperados == pagamentos_registrados
+            and (payload.get("sessao_caixa_id") is None or int(venda["sessao_caixa_id"] or 0) == int(payload["sessao_caixa_id"]))
             and abs(desconto - float(venda["desconto_percentual"])) < 1e-7
             and troco_cent == int(round(float(venda["troco"]) * 100))
         )

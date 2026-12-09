@@ -1,6 +1,6 @@
 # Plano de melhorias — Sistema Integrado Mercados
 
-**Revisado em:** 06/12/2026
+**Revisado em:** 08/12/2026
 **Direção:** monólito modular Flask, SQLite central no servidor LAN e cliente PDV dedicado.
 **Regra de escopo:** não implementar emissão nem integração fiscal/NFC-e/NF-e até solicitação explícita do usuário.
 
@@ -8,7 +8,7 @@
 
 - A venda do PDV já grava venda, itens, pagamento em dinheiro, baixa de estoque e Kardex em transação; o UUID local fornece idempotência.
 - O cliente PDV separado já mantém fila SQLite local, sincroniza em segundo plano e mostra contagens/recusas. Há teste com reinício de processos reais de teste, além de testes da interface Chromium.
-- Está implementado o fluxo central de vendas recusadas: payload original, correções versionadas, justificativas, trilha de eventos, permissão `PDV_VENDAS_CONCILIAR`, reenvio transacional e proteção contra conflito de UUID. O baseline informado antes deste ciclo era 117 testes; após as alterações, 130 testes passaram, incluindo Chromium/E2E.
+- Está implementado o fluxo central de vendas recusadas: payload original, correções versionadas, justificativas, trilha de eventos, permissão `PDV_VENDAS_CONCILIAR`, reenvio transacional e proteção contra conflito de UUID. Neste ciclo, a suíte Python completa passou com **138 testes**; os 12 testes de núcleo JavaScript e verificações de sintaxe também passaram.
 - As fases 0–2 foram concluídas e sincronizadas na branch `feat/monolito-modular-pdv`, commit `401df14`. O PR #1 continua aberto para `main`; não foi feito merge.
 - O checkout aceita somente dinheiro. A autorização eletrônica existente é simulada e não deve ser tratada como liquidação real.
 
@@ -83,29 +83,32 @@ A conclusão de software não equivale à homologação em loja. Instalação li
 
 ## Fase 3 — Pagamentos seguros
 
-**Correção preventiva concluída:** a rota legada de autorização eletrônica agora responde HTTP 501 com `NAO_CONFIGURADO`; o serviço não fabrica aprovação nem NSU. O checkout continua aceitando somente dinheiro. Os testes focados confirmaram o bloqueio e a preservação das permissões; a suíte completa após a mudança passou com **131 testes**.
+**Estado de software concluído:** somente dinheiro pode concluir venda. A autorização eletrônica legada está bloqueada (HTTP 501 `NAO_CONFIGURADO`), sem fabricar aprovação/NSU. O status de recebimento em dinheiro é explicitamente nomeado `RECEBIDO_DINHEIRO`.
 
-**Estado técnico verificado:** ainda não há integração real com adquirente/TEF. `venda_pagamentos` não tem referência idempotente externa nem histórico de estados. A rota bloqueada não habilita PIX/cartões; nenhum provedor foi escolhido ou integrado.
-
-**Próximo passo bloqueado por decisões de negócio:** escolher provedor/meios e equipamento, definir quando a venda/estoque se tornam definitivos, timeout/resultado desconhecido e política de consulta/reconciliação, além de cancelamento/estorno e permissões. A implementação deve distinguir pendente/aprovado/recusado/timeout/cancelado/estornado, correlacionar a venda e o pagamento, usar idempotência e não manter transação SQLite aberta durante chamada de rede.
-
-**Aceite:** testes de sucesso, recusa, timeout, repetição e cancelamento/estorno; cada pagamento consultável por referência; nenhuma falsa indicação de liquidação.
+**Limite pendente de decisão/integração:** não há adquirente/TEF real. A fase de integração eletrônica permanece aguardando escolha de provedor/equipamento, contrato, credenciais e regras para timeout, conciliação, cancelamento/estorno e liquidação. Nenhum pagamento eletrônico real foi ativado.
 
 ## Fase 4 — Sessão de caixa e fechamento
 
-**Estado técnico verificado:** existem as tabelas `caixas_sessoes` e `caixas_movimentos` e permissões declaradas, mas não há ciclo funcional de abertura/fechamento associado a rotas. A finalização do PDV não associa nem valida `sessao_caixa_id`; o campo em vendas é anulável. Ainda não há totais de fechamento por meio.
+**Implementada e testada:** sessão por combinação terminal + operador; abertura com valor zero permitida; bloqueio de sessões simultâneas duplicadas; totais esperados por meio derivados das vendas e movimentos; fechamento com contagens, justificativa obrigatória para divergência e autorização/PIN de gerente; movimentos de reforço/sangria; nova sessão permitida após fechamento. Vendas novas exigem sessão aberta correspondente e gravam seu ID.
 
-**Próximo passo bloqueado por decisões de negócio:** definir escopo da sessão (terminal, operador ou combinação), abertura/valor inicial, totais esperados e contados por meio, diferenças/justificativa, reabertura, sangria/suprimento, permissões e tratamento de vendas offline sincronizadas após o fechamento. Só então vincular cada venda à sessão resolvida pelo servidor.
+**Cliente offline:** cache local preserva o ID da sessão original. A venda enfileirada mantém esse ID; fechamento remove cache; sincronização de venda vinculada a sessão fechada é recusada explicitamente pelo servidor e não é reatribuída a uma sessão nova. Reenvio idempotente já registrado continua seguro após fechar.
 
-**Aceite:** totais reproduzíveis a partir das transações; nenhuma venda atribuída silenciosamente a sessão inexistente/fechada; trilha de ações e permissões testadas.
+**Dinheiro/troco e gaveta:** PDV envia o valor recebido em dinheiro, servidor valida que recebido = total + troco, e caixa contabiliza o valor líquido (sem somar o troco). Cliente local tem adaptador ESC/POS opt-in, desativado por padrão; após aceite remoto ou aceite local na fila offline, tenta abrir uma vez por linha de pagamento, usando chave estável derivada do UUID da venda e da ordem canônica das linhas. Timeout fica como resultado desconhecido e não gera repetição automática.
 
-## Fase 5 — Compras, recebimento, estoque e relatórios
+**Pendente de hardware:** confirmar modelo e manual de impressora/gaveta, conexão, compatibilidade ESC/POS/pino/duração do pulso e permissões locais antes de ativar. A impressora não confirma fisicamente a abertura; `COMANDO_ENVIADO` é somente confirmação de transmissão. Pagamentos eletrônicos continuam desabilitados e portanto ainda não disparam pagamento real.
 
-**Estado técnico verificado:** não há cadastro normalizado de fornecedores nem tabelas de compras/itens/recebimentos. `contas_pagar` guarda nome livre de fornecedor e não se vincula a recebimento; `produtos`, `estoque_kardex` e o serviço financeiro existente podem ser reutilizados. Não há lotes/validade.
+## Fase 5 — Compras, recebimento, estoque e cadastros
 
-**Próximo passo bloqueado por decisões de negócio:** confirmar fonte/cadastro de fornecedores; estados de pedido e recebimento parcial; divergência/devolução e conversões de unidade; quando nasce a conta a pagar; regras de custo e inventário/ajuste. Evitar obrigação financeira duplicada; incluir lote/validade/FEFO somente se a operação confirmar perecíveis.
+**Implementada e testada:** cadastro e consulta de fornecedores; criação e consulta/listagem de compras com itens e recebimentos; recebimento físico aceito em transação; parcelas a pagar somente após aceitação; chave idempotente estrita com hash de payload (reutilização divergente é rejeitada); custo médio ponderado; lotes, validade, identificação adicional de produto e baixa FEFO que ignora lotes vencidos. SKU (`codigo_interno`) permanece obrigatório e pesquisável; consulta também reconhece EAN e identificadores adicionais/QR.
 
-**Aceite:** recebimentos e movimentos atômicos; divergências visíveis; sem obrigação financeira duplicada; relatórios reconciliados com registros de origem; auditoria e permissões testadas.
+**Limites operacionais:** fornecedores e compras estão disponíveis por API autenticada (permissão `COMPRAS_GERIR`), com busca/lista/detalhe; ainda não há tela dedicada de compras no ERP. Interface de leitor USB é compatível com entrada tipo teclado/HID e aceita identificadores imprimíveis até 128 caracteres; não houve teste físico de modelo específico. Recebimento parcial é representado, mas rotinas amplas de devolução, inventário/ajuste e relatórios gerenciais não estão incluídas. Contas a pagar não devem ser criadas antes de recebimento aceito.
+
+## Evidências desta continuação (08/12/2026)
+
+- `python3 -m pytest -q`: **145 aprovados** após migração do valor recebido, validação de troco e integração idempotente de abertura por linha de pagamento.
+- `compileall` de módulos/servidor/cliente/testes, `node --check` nos scripts do PDV, testes do núcleo JS (**12 aprovados**) e `git diff --check`: aprovados no mesmo estado final.
+- O comando ESC/POS não foi testado em impressora/gaveta real. Não há homologação física de leitor, integração eletrônica ou operação fiscal.
+- Alterações locais ainda não commitadas/sincronizadas. PR #1 permanece aberto; não fazer merge na `main` sem autorização explícita.
 
 ## Decisões a tomar quando as fases dependentes forem iniciadas
 
@@ -124,3 +127,21 @@ A conclusão de software não equivale à homologação em loja. Instalação li
 - Reescrever o sistema como microserviços ou trocar SQLite sem necessidade demonstrada.
 - Alegar validação de hardware, segurança de rede ou instalação em loja sem execução no ambiente correspondente.
 - Fazer merge na `main` sem autorização explícita.
+
+
+## Melhorias de fluxo financeiro, devolução, estoque e impressão — 09/12/2026
+
+- [x] Expor criação idempotente de contas a pagar e receber. Repetições com o mesmo conteúdo retornam os mesmos títulos; reutilização da chave com conteúdo divergente é rejeitada. O ator autenticado fica registrado na auditoria.
+- [x] Expor baixas parciais/totais de contas a pagar e receber. Cada movimento grava usuário, valor, horário e chave idempotente; o saldo e o status são atualizados na mesma transação.
+- [x] Validar recebíveis associados a uma venda finalizada, ao cliente vinculado e ao total líquido ainda não coberto por títulos.
+- [x] Registrar devoluções em cabeçalho e itens auditáveis. Para devolução ligada à venda, limitar a quantidade cumulativa ao item vendido e calcular o ressarcimento pelo valor líquido original, sem confiar no preço enviado pelo terminal.
+- [x] Para produto controlado por lote, devolver somente com venda e alocação original disponíveis; repor os lotes consumidos e registrar o Kardex com o lote correspondente. Devolução avulsa desse produto é bloqueada.
+- [x] Bloquear cancelamento integral após qualquer devolução parcial ligada à venda, evitando estorno e reposição duplicados. Cancelamento integral continua restrito a pagamento em dinheiro e exige PIN de gerente, motivo e sessão aberta.
+- [x] Expor recibo recuperável e página HTML imprimível com aviso não fiscal. Expor também relatório histórico imprimível de fechamento. O cliente PDV encaminha as páginas autenticado pelo servidor central.
+- [x] Manter explícitas as funções sem suporte: pagamento eletrônico real segue desativado; crédito de loja não é aceito porque ainda não existe saldo/razão próprio; impressão e periféricos não foram homologados fisicamente.
+
+**Validação em sandbox:** `pytest -q` — 176 testes aprovados; `node tests/js/test_nucleo.js` — 12 testes aprovados; `node --check` dos scripts do PDV e impressão, `compileall` de servidor/cliente/módulos/testes e `git diff --check` aprovados.
+
+**Limites pendentes:** o conteúdo imprimível e a abertura do diálogo do navegador foram testados em software, mas não a impressão física em impressora térmica específica. Leitor, balança e gaveta também não foram testados em hardware real. A contagem cíclica de produto controlado por lote permanece bloqueada até haver fluxo de contagem por lote.
+
+As alterações permanecem locais na branch `feat/monolito-modular-pdv`, sem commit, push ou merge. O PR para `main` não foi mesclado.

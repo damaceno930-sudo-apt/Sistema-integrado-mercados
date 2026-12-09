@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fechamento de caixa — Sessão {{ relatorio.sessao_caixa_id }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/impressao.css') }}">
+  <script src="{{ url_for('static', filename='js/impressao.js') }}" defer></script>
+</head>
+<body>
+  <main class="papel">
+    <p class="aviso-fiscal">RELATÓRIO GERENCIAL — NÃO FISCAL</p>
+    <h1>Sistema Integrado Mercados</h1>
+    <h2>Fechamento de caixa</h2>
+    <p>Sessão #{{ relatorio.sessao_caixa_id }} · Terminal {{ relatorio.terminal_id }}</p>
+    <p>Operador: {{ relatorio.operador_nome }}<br>Fechado por: {{ relatorio.fechador_nome }}</p>
+    <p>Abertura: {{ relatorio.aberto_em }}<br>Fechamento: {{ relatorio.fechado_em }}</p>
+    <p>Valor de abertura: R$ {{ '%.2f'|format(relatorio.valor_abertura) }}</p>
+    <h3>Totais por meio de pagamento</h3>
+    <table>
+      <thead><tr><th>Forma</th><th>Esperado</th><th>Informado</th><th>Diferença</th></tr></thead>
+      <tbody>
+        {% for forma, esperado in relatorio.totais_esperados.items() %}
+        {% set informado = relatorio.totais_informados.get(forma, 0) %}
+        <tr><td>{{ forma }}</td><td>R$ {{ '%.2f'|format(esperado) }}</td><td>R$ {{ '%.2f'|format(informado) }}</td><td>R$ {{ '%.2f'|format(informado - esperado) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p>Vendas finalizadas: {{ relatorio.vendas_quantidade }}<br>Total vendido: R$ {{ '%.2f'|format(relatorio.vendas_total) }}</p>
+    {% if relatorio.justificativa %}<p>Justificativa de divergência: {{ relatorio.justificativa }}</p>{% endif %}
+    <h3>Movimentos de caixa</h3>
+    {% if relatorio.movimentos %}
+    <table><thead><tr><th>Data</th><th>Tipo</th><th>Valor</th><th>Motivo</th><th>Operador</th></tr></thead><tbody>
+      {% for movimento in relatorio.movimentos %}
+      <tr><td>{{ movimento.criado_em }}</td><td>{{ movimento.tipo }}</td><td>R$ {{ '%.2f'|format(movimento.valor) }}</td><td>{{ movimento.motivo }}</td><td>{{ movimento.usuario_nome }}</td></tr>
+      {% endfor %}
+    </tbody></table>
+    {% else %}<p>Sem movimentos avulsos registrados.</p>{% endif %}
+    <p class="rodape">Relatório operacional para conferência. Não é documento fiscal.</p>
+    <button class="nao-imprimir" type="button" data-imprimir>Imprimir</button>
+  </main>
+</body>
+</html>

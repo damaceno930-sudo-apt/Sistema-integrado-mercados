@@ -32,11 +32,11 @@ class TestDatabaseMigrations(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "crie uma nova migração"):
             DatabaseManager(self.db_path, str(SCHEMA))
         with sqlite3.connect(self.db_path) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 9)
 
     def test_falha_de_migracao_reverte_ddl_e_nao_registra_versao(self):
         DatabaseManager(self.db_path, str(SCHEMA))
-        (self.migrations_teste / "0002_falha_intencional.sql").write_text(
+        (self.migrations_teste / "0010_falha_intencional.sql").write_text(
             "CREATE TABLE deve_ser_revertida(id INTEGER PRIMARY KEY);\nSELECT * FROM tabela_inexistente;\n",
             encoding="utf-8",
         )
@@ -47,7 +47,7 @@ class TestDatabaseMigrations(unittest.TestCase):
             tabela = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deve_ser_revertida'"
             ).fetchone()
-        self.assertEqual(aplicada, [(1,)])
+        self.assertEqual(aplicada, [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)])
         self.assertIsNone(tabela)
 
     def test_backup_e_restauracao_preservam_dados_e_versao_de_schema(self):
@@ -65,7 +65,7 @@ class TestDatabaseMigrations(unittest.TestCase):
             usuario = conn.execute("SELECT nome,login FROM usuarios WHERE login='admin-backup'").fetchone()
             versoes = conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
         self.assertEqual(tuple(usuario), ("Admin", "admin-backup"))
-        self.assertEqual([r[0] for r in versoes], [1])
+        self.assertEqual([r[0] for r in versoes], [1, 2, 3, 4, 5, 6, 7, 8, 9])
 
 
 if __name__ == "__main__":

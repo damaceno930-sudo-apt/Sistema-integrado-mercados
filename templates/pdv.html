@@ -14,14 +14,19 @@
       <span id="estado-venda">CAIXA LIVRE</span>
       <span><span id="ponto-servidor" class="ponto-online"></span><span id="texto-servidor">VERIFICANDO...</span></span>
       <span id="estado-fila" class="estado-fila" data-estado="ok" role="status" aria-live="polite" hidden>FILA SINCRONIZADA</span>
+      <span id="estado-caixa" role="status" aria-live="polite">CAIXA FECHADO</span>
+      <button id="btn-abrir-caixa" class="btn btn-menta" type="button">Abrir caixa</button>
+      <button id="btn-fechar-caixa" class="btn btn-contorno" type="button" hidden>Fechar caixa</button>
+      <button id="btn-imprimir-recibo" class="btn btn-contorno" type="button" hidden>Imprimir último recibo</button>
+      <button id="btn-imprimir-fechamento" class="btn btn-contorno" type="button" hidden>Imprimir fechamento</button>
       <button id="btn-recusadas" class="btn-fila-recusadas" type="button" hidden>VER RECUSAS</button>
     </div>
   </header>
 
   <section class="pdv-leitor">
-    <label for="leitor">Leitor de código de barras (EAN-13 / balança / qtd*EAN)</label>
+    <label for="leitor">SKU, código de barras ou QR (leitor USB tipo teclado/HID; pressione Enter)</label>
     <div class="linha">
-      <input id="leitor" class="cod" type="text" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-describedby="aviso-texto" />
+      <input id="leitor" class="cod" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-describedby="aviso-texto" />
       <button id="btn-lancar" class="btn btn-primario" type="button">LANÇAR <kbd>ENTER</kbd></button>
     </div>
     <div class="pdv-aviso" role="status" aria-live="polite">
@@ -133,6 +138,36 @@
         <p id="pg-msg" class="msg msg-erro" role="alert"></p>
       </div>
       <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-pagamento">Voltar</button><button id="pg-confirmar" class="btn btn-menta" type="submit">Confirmar pagamento</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-abrir-caixa" aria-labelledby="t-abrir-caixa">
+    <form id="form-abrir-caixa" method="dialog">
+      <div class="dlg-topo" id="t-abrir-caixa">Abertura de caixa</div>
+      <div class="dlg-corpo">
+        <p>A sessão pertence a este terminal e operador. A abertura pode ser R$ 0,00.</p>
+        <div class="campo"><label for="valor-abertura">Valor inicial em dinheiro</label><input id="valor-abertura" type="text" inputmode="decimal" value="0,00" required /></div>
+        <p id="abrir-caixa-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-abrir-caixa">Cancelar</button><button class="btn btn-primario" type="submit">Abrir sessão</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-fechar-caixa" aria-labelledby="t-fechar-caixa">
+    <form id="form-fechar-caixa" method="dialog">
+      <div class="dlg-topo" id="t-fechar-caixa">Conferência e fechamento do caixa</div>
+      <div class="dlg-corpo">
+        <p id="fechamento-resumo" class="msg msg-aviso"></p>
+        <div class="campo"><label for="contagem-dinheiro">Contagem em dinheiro</label><input id="contagem-dinheiro" type="text" inputmode="decimal" placeholder="0,00" required /></div>
+        <div class="campo"><label for="contagem-pix">Contagem PIX</label><input id="contagem-pix" type="text" inputmode="decimal" value="0,00" required /></div>
+        <div class="campo"><label for="contagem-debito">Contagem débito</label><input id="contagem-debito" type="text" inputmode="decimal" value="0,00" required /></div>
+        <div class="campo"><label for="contagem-credito">Contagem crédito</label><input id="contagem-credito" type="text" inputmode="decimal" value="0,00" required /></div>
+        <div class="campo"><label for="contagem-voucher">Contagem voucher</label><input id="contagem-voucher" type="text" inputmode="decimal" value="0,00" required /></div>
+        <div class="campo"><label for="justificativa-caixa">Justificativa da divergência (obrigatória se houver)</label><textarea id="justificativa-caixa" rows="2" maxlength="500"></textarea></div>
+        <div class="campo"><label for="pin-caixa">PIN de gerente/administrador (obrigatório se houver divergência)</label><input id="pin-caixa" type="password" autocomplete="off" /></div>
+        <p id="fechar-caixa-msg" class="msg msg-erro" role="alert"></p>
+      </div>
+      <div class="dlg-acoes"><button class="btn btn-contorno" type="button" data-fechar="dlg-fechar-caixa">Voltar</button><button class="btn btn-perigo" type="submit">Fechar sessão</button></div>
     </form>
   </dialog>
 

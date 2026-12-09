@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib import error, request
 from flask import Flask, jsonify, make_response, render_template, request as freq
 from urllib.parse import urlencode, urlsplit
+from cliente_pdv.gaveta import ControladorGaveta
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class SessaoServidor:
         self.senha = senha or ""
         self.terminal_id = terminal_id
         self._token: str | None = None
+        self.usuario_id: int | None = None
 
     def _login(self) -> str | None:
         if not self.usuario or not self.senha:
@@ -54,7 +56,11 @@ class SessaoServidor:
                 method="POST",
             )
             with request.urlopen(req, timeout=2.5) as resp:
-                self._token = json.loads(resp.read().decode("utf-8")).get("token")
+                dados = json.loads(resp.read().decode("utf-8"))
+                self._token = dados.get("token")
+                usuario = dados.get("usuario")
+                if isinstance(usuario, dict) and usuario.get("id") is not None:
+                    self.usuario_id = int(usuario["id"])
         except Exception:
             self._token = None
         return self._token
@@ -96,6 +102,16 @@ class FilaOfflineLocal:
                 )
                 """
             )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS sessao_caixa_cache (
+                    terminal_id TEXT NOT NULL,
+                    login_terminal TEXT NOT NULL,
+                    sessao_id INTEGER NOT NULL,
+                    operador_id INTEGER NOT NULL,
+                    atualizado_em TEXT NOT NULL,
+                    PRIMARY KEY(terminal_id,login_terminal)
+                )"""
+            )
             conn.commit()
         _ajustar_permissao_local(self.db_path, 0o600)
 
@@ -105,6 +121,32 @@ class FilaOfflineLocal:
                 "INSERT OR IGNORE INTO fila_vendas (uuid_local, payload_json, criado_em) VALUES (?, ?, datetime('now', 'localtime'))",
                 (uuid_local, json.dumps(payload, ensure_ascii=False)),
             )
+            conn.commit()
+
+    def salvar_sessao_caixa(self, terminal_id: str, login_terminal: str, sessao_id: int, operador_id: int) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO sessao_caixa_cache(terminal_id,login_terminal,sessao_id,operador_id,atualizado_em)
+                   VALUES (?,?,?,?,datetime('now','localtime'))
+                   ON CONFLICT(terminal_id,login_terminal) DO UPDATE SET
+                     sessao_id=excluded.sessao_id,operador_id=excluded.operador_id,atualizado_em=excluded.atualizado_em""",
+                (str(terminal_id), str(login_terminal).lower(), int(sessao_id), int(operador_id)),
+            )
+            conn.commit()
+
+    def obter_sessao_caixa(self, terminal_id: str, login_terminal: str) -> dict | None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT sessao_id,operador_id,atualizado_em FROM sessao_caixa_cache WHERE terminal_id=? AND login_terminal=?",
+                (str(terminal_id), str(login_terminal).lower()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def limpar_sessao_caixa(self, terminal_id: str, login_terminal: str) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM sessao_caixa_cache WHERE terminal_id=? AND login_terminal=?",
+                         (str(terminal_id), str(login_terminal).lower()))
             conn.commit()
 
     def pendentes(self) -> list[tuple[str, str]]:
@@ -196,11 +238,15 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
         # Usuário do terminal no servidor (precisa da permissão PDV_VENDA). Preencha em config_pdv.json.
         "usuario_terminal": "",
         "senha_terminal": "",
+        # Habilitar somente após confirmar modelo e conexão da impressora/gaveta.
+        "gaveta": {"ativa": False, "modo": "tcp_raw", "host": "", "porta": 9100},
     }
     if not cfg_path.exists():
         cfg_path.write_text(json.dumps(cfg_padrao, indent=2, ensure_ascii=False), encoding="utf-8")
     _ajustar_permissao_local(cfg_path, 0o600)
     cfg = {**cfg_padrao, **json.loads(cfg_path.read_text(encoding="utf-8"))}
+    gaveta_config = cfg.get("gaveta") if isinstance(cfg.get("gaveta"), dict) else {}
+    cfg["gaveta"] = {**cfg_padrao["gaveta"], **gaveta_config}
     url_servidor = str(cfg.get("servidor_lan_url") or "").rstrip("/")
     parsed_url = urlsplit(url_servidor)
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username or parsed_url.password:
@@ -215,6 +261,7 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
     elif senha_config:
         logger.warning("Credencial PDV está no arquivo de configuração; migre a senha para PDV_SENHA_TERMINAL.")
     fila = FilaOfflineLocal(str(pasta_pdv / "fila_pdv.db"))
+    gaveta = ControladorGaveta(str(pasta_pdv / "fila_pdv.db"), cfg["gaveta"])
     sessao = SessaoServidor(cfg["servidor_lan_url"], cfg["usuario_terminal"], cfg["senha_terminal"], cfg["terminal_id"])
 
     app = Flask(
@@ -254,6 +301,36 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
         return not thread_sync.is_alive()
 
     app.extensions["pdv_sync_shutdown"] = encerrar_sync
+    app.extensions["pdv_gaveta"] = gaveta
+
+    def _registrar_gaveta_por_pagamento(payload):
+        pagamentos = payload.get("pagamentos")
+        if not isinstance(pagamentos, list) or not pagamentos:
+            return {"estado": "SEM_PAGAMENTOS", "eventos": []}
+        normalizados = []
+        for pg in pagamentos:
+            if not isinstance(pg, dict):
+                return {"estado": "PAGAMENTO_INVALIDO", "eventos": []}
+            try:
+                forma = str(pg.get("forma_pagamento") or "").strip().upper()
+                valor_cent = int(round(float(pg.get("valor")) * 100))
+            except (TypeError, ValueError, OverflowError):
+                return {"estado": "PAGAMENTO_INVALIDO", "eventos": []}
+            normalizados.append((forma, valor_cent))
+        eventos = []
+        base = str(payload["uuid_local"])
+        for indice, _ in enumerate(sorted(normalizados), start=1):
+            eventos.append(gaveta.abrir_uma_vez(f"{base}:pag:{indice}"))
+        estados = {evento["estado"] for evento in eventos}
+        if estados == {"DESATIVADA"}:
+            estado = "DESATIVADA"
+        elif estados == {"COMANDO_ENVIADO"}:
+            estado = "COMANDO_ENVIADO"
+        elif "RESULTADO_DESCONHECIDO" in estados:
+            estado = "RESULTADO_DESCONHECIDO"
+        else:
+            estado = "PARCIAL"
+        return {"estado": estado, "eventos": eventos}
 
     @app.before_request
     def _proteger_api_local():
@@ -331,6 +408,126 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
     def listar_recusadas():
         return jsonify({"total_rejeitadas": fila.total_rejeitadas(), "recusadas": fila.rejeitadas()})
 
+    def _chamar_api_servidor(path: str, metodo: str = "GET", dados: dict | None = None, timeout: float = 3.0):
+        url = f"{cfg['servidor_lan_url'].rstrip('/')}{path}"
+        corpo = json.dumps(dados or {}, ensure_ascii=False).encode("utf-8") if metodo != "GET" else None
+        headers = {"Accept": "application/json", **sessao.cabecalhos()}
+        if corpo is not None:
+            headers["Content-Type"] = "application/json"
+        req = request.Request(url, data=corpo, headers=headers, method=metodo)
+        with request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def _chamar_pagina_impressao(path: str):
+        url = f"{cfg['servidor_lan_url'].rstrip('/')}{path}"
+        req = request.Request(url, headers={"Accept": "text/html", **sessao.cabecalhos()}, method="GET")
+        try:
+            with request.urlopen(req, timeout=3.0) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type", "text/html; charset=utf-8")
+        except error.HTTPError as exc:
+            return exc.code, exc.read(65536), exc.headers.get("Content-Type", "application/json; charset=utf-8")
+
+    def _proxy_impressao(path: str):
+        try:
+            status, corpo, content_type = _chamar_pagina_impressao(path)
+            if status != 200 or not content_type.lower().startswith("text/html"):
+                try:
+                    return jsonify(json.loads(corpo.decode("utf-8"))), status
+                except Exception:
+                    return jsonify({"erro": f"Não foi possível recuperar a página de impressão (HTTP {status})."}), status
+            resposta = make_response(corpo.decode("utf-8"), status)
+            resposta.headers["Content-Type"] = content_type
+            resposta.headers["Cache-Control"] = "no-store"
+            resposta.headers["X-Content-Type-Options"] = "nosniff"
+            return resposta
+        except Exception:
+            logger.exception("Falha ao buscar documento imprimível no servidor central")
+            return jsonify({"erro": "O servidor central está indisponível para impressão."}), 503
+
+    @app.get("/api/caixa/sessoes/atual")
+    def proxy_sessao_caixa_atual():
+        terminal = cfg["terminal_id"]
+        login = str(cfg.get("usuario_terminal") or "").lower()
+        path = f"/api/caixa/sessoes/atual?{urlencode({'terminal_id': terminal})}"
+        try:
+            status, dados = _chamar_api_servidor(path)
+            if status == 200:
+                sessao_atual = dados.get("sessao") if isinstance(dados, dict) else None
+                if sessao_atual:
+                    sid = int(sessao_atual.get("sessao_caixa_id") or sessao_atual.get("id"))
+                    operador = int(sessao_atual["operador_id"])
+                    fila.salvar_sessao_caixa(terminal, login, sid, operador)
+                    sessao_atual["id"] = sid
+                    sessao_atual["sessao_caixa_id"] = sid
+                else:
+                    fila.limpar_sessao_caixa(terminal, login)
+                return jsonify(dados)
+        except error.HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                try:
+                    corpo = json.loads(exc.read(65536).decode("utf-8"))
+                except Exception:
+                    corpo = {"erro": f"Servidor respondeu HTTP {exc.code}."}
+                return jsonify(corpo), exc.code
+        except Exception:
+            pass
+        cache = fila.obter_sessao_caixa(terminal, login)
+        if not cache:
+            return jsonify({"sessao": None, "offline": True,
+                            "erro": "Servidor indisponível e este terminal não tem sessão de caixa em cache."}), 503
+        sessao_cache = {
+            "id": int(cache["sessao_id"]), "sessao_caixa_id": int(cache["sessao_id"]),
+            "terminal_id": terminal, "operador_id": int(cache["operador_id"]),
+            "status": "ABERTA", "offline": True,
+        }
+        return jsonify({"sessao": sessao_cache, "offline": True})
+
+    @app.post("/api/caixa/sessoes/abrir")
+    def proxy_abrir_sessao_caixa():
+        payload = freq.get_json(force=True, silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"erro": "O corpo da requisição deve ser um objeto JSON válido."}), 400
+        payload["terminal_id"] = cfg["terminal_id"]
+        try:
+            status, dados = _chamar_api_servidor("/api/caixa/sessoes/abrir", "POST", payload)
+            sid = int(dados.get("sessao_caixa_id") or dados.get("id"))
+            fila.salvar_sessao_caixa(cfg["terminal_id"], str(cfg.get("usuario_terminal") or ""), sid, int(dados["operador_id"]))
+            return jsonify(dados), status
+        except error.HTTPError as exc:
+            try:
+                corpo = json.loads(exc.read(65536).decode("utf-8"))
+            except Exception:
+                corpo = {"erro": f"Servidor respondeu HTTP {exc.code}."}
+            return jsonify(corpo), exc.code
+        except Exception:
+            return jsonify({"erro": "Não foi possível abrir o caixa sem comunicação com o servidor."}), 503
+
+    @app.post("/api/caixa/sessoes/<int:sessao_id>/fechar")
+    def proxy_fechar_sessao_caixa(sessao_id: int):
+        payload = freq.get_json(force=True, silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"erro": "O corpo da requisição deve ser um objeto JSON válido."}), 400
+        try:
+            status, dados = _chamar_api_servidor(f"/api/caixa/sessoes/{sessao_id}/fechar", "POST", payload)
+            fila.limpar_sessao_caixa(cfg["terminal_id"], str(cfg.get("usuario_terminal") or ""))
+            return jsonify(dados), status
+        except error.HTTPError as exc:
+            try:
+                corpo = json.loads(exc.read(65536).decode("utf-8"))
+            except Exception:
+                corpo = {"erro": f"Servidor respondeu HTTP {exc.code}."}
+            return jsonify(corpo), exc.code
+        except Exception:
+            return jsonify({"erro": "Fechamento exige conexão com o servidor central."}), 503
+
+    @app.get("/api/caixa/sessoes/<int:sessao_id>/relatorio/imprimir")
+    def proxy_imprimir_relatorio_caixa(sessao_id: int):
+        return _proxy_impressao(f"/api/caixa/sessoes/{sessao_id}/relatorio/imprimir")
+
+    @app.get("/api/pdv/vendas/<int:venda_id>/recibo/imprimir")
+    def proxy_imprimir_recibo(venda_id: int):
+        return _proxy_impressao(f"/api/pdv/vendas/{venda_id}/recibo/imprimir")
+
     @app.post("/api/pdv/finalizar")
     def proxy_finalizar():
         payload = freq.get_json(force=True, silent=True)
@@ -338,6 +535,11 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
             return jsonify({"erro": "O corpo da requisição deve ser um objeto JSON válido."}), 400
         payload["uuid_local"] = str(payload.get("uuid_local") or uuid.uuid4())
         payload.setdefault("terminal_id", cfg["terminal_id"])
+        if payload.get("sessao_caixa_id") is None:
+            cache = fila.obter_sessao_caixa(cfg["terminal_id"], str(cfg.get("usuario_terminal") or ""))
+            if not cache:
+                return jsonify({"erro": "Abra uma sessão de caixa antes de iniciar vendas offline."}), 409
+            payload["sessao_caixa_id"] = int(cache["sessao_id"])
         url = f"{cfg['servidor_lan_url'].rstrip('/')}/api/pdv/finalizar"
         try:
             req = request.Request(
@@ -349,6 +551,7 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
             with request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 data["offline"] = False
+                data["gaveta"] = _registrar_gaveta_por_pagamento(payload)
                 return jsonify(data), resp.status
         except error.HTTPError as exc:
             # Correção auditoria: recusa definitiva do servidor (4xx de dados) não deve virar "venda offline".
@@ -366,10 +569,12 @@ def criar_cliente_pdv(iniciar_sync: bool = True, intervalo_sync_seg: float = 5.0
 
     def _enfileirar_e_responder(payload):
         fila.enfileirar(payload["uuid_local"], payload)
+        evento_gaveta = _registrar_gaveta_por_pagamento(payload)
         return jsonify({
             "venda_id": payload["uuid_local"][:8],
             "uuid_local": payload["uuid_local"],
             "offline": True,
+            "gaveta": evento_gaveta,
             "pendentes_fila": len(fila.pendentes()),
             "mensagem": "Servidor LAN sem resposta. Venda salva na fila local.",
         }), 202

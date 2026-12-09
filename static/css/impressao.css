@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #eef1f0; color: #111; font: 14px/1.4 Arial, sans-serif; }
+.papel { max-width: 900px; margin: 24px auto; padding: 28px; background: #fff; box-shadow: 0 2px 12px #0002; }
+.papel-termico { max-width: 80mm; padding: 4mm; font-size: 12px; }
+h1, h2, h3 { margin: 0.8em 0 0.35em; }
+h1 { font-size: 1.25em; text-align: center; }
+h2 { font-size: 1.1em; text-align: center; }
+h3 { font-size: 1em; }
+p { margin: 0.45em 0; }
+.aviso-fiscal { border: 1px solid #111; padding: 6px; font-weight: 700; text-align: center; }
+table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.95em; }
+th, td { border-bottom: 1px solid #999; padding: 5px 3px; text-align: left; vertical-align: top; }
+th:not(:first-child), td:not(:first-child) { text-align: right; }
+small { display: block; color: #444; }
+.cancelado { text-decoration: line-through; color: #666; }
+.totais { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; }
+.totais dt, .totais dd { margin: 0; }
+.totais dd { text-align: right; }
+.total { font-weight: 700; border-top: 1px solid #111; padding-top: 5px; }
+ul { padding-left: 18px; }
+.rodape { border-top: 1px dashed #555; margin-top: 12px; padding-top: 8px; font-size: 0.9em; text-align: center; }
+.nao-imprimir { display: block; margin: 16px auto 0; padding: 9px 18px; }
+@media print {
+  @page { margin: 5mm; }
+  body { background: #fff; font-size: 10pt; }
+  .papel { max-width: none; margin: 0; padding: 0; box-shadow: none; }
+  .papel-termico { width: 72mm; max-width: none; }
+  .nao-imprimir { display: none; }
+  tr, h2, h3 { break-inside: avoid; }
+}

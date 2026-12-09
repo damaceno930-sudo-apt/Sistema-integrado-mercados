@@ -100,7 +100,9 @@
       if (qtd === null) return { tipo: "erro", mensagem: "Quantidade inválida. Use de 0,001 a 9999." };
       codigo = m[2];
     }
-    if (!/^[A-Za-z0-9._-]{1,30}$/.test(codigo)) return { tipo: "erro", mensagem: "Código inválido." };
+    if (codigo.length > 128 || /[\u0000-\u001F\u007F]/.test(codigo)) {
+      return { tipo: "erro", mensagem: "Código inválido ou maior que 128 caracteres." };
+    }
     const balanca = lerEtiquetaBalanca(codigo, layout);
     if (balanca && qtd !== null) return { tipo: "erro", mensagem: "Etiqueta de balança não aceita multiplicador." };
     return { tipo: "codigo", codigo, qtd, balanca };
@@ -142,6 +144,7 @@
     return {
       uuid_local: contexto.uuid,
       terminal_id: contexto.terminalId,
+      sessao_caixa_id: contexto.sessaoCaixaId,
       cpf_consumidor: venda.cpf,
       itens: itensAtivos(venda).map((i) => ({
         produto_id: i.produtoId, codigo: i.codigo, descricao: i.descricao,
@@ -149,6 +152,7 @@
       })),
       pagamentos: contexto.pagamentos.map((p) => ({ forma_pagamento: p.forma, valor: p.valorCent / 100 })),
       total: totalCent(venda) / 100,
+      valor_recebido_dinheiro: contexto.recebidoCent / 100,
       troco: contexto.trocoCent / 100,
     };
   }

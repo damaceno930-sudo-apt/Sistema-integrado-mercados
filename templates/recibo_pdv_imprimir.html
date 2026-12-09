@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recibo não fiscal — Venda {{ recibo.venda.id }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/impressao.css') }}">
+  <script src="{{ url_for('static', filename='js/impressao.js') }}" defer></script>
+</head>
+<body>
+  <main class="papel papel-termico">
+    <p class="aviso-fiscal">{{ recibo.aviso }}</p>
+    <h1>Sistema Integrado Mercados</h1>
+    <h2>Recibo de venda</h2>
+    <p>Venda #{{ recibo.venda.id }} · Terminal {{ recibo.venda.terminal_id }}</p>
+    <p>{{ recibo.venda.criado_em }}<br>Operador: {{ recibo.venda.operador_nome }}</p>
+    <hr>
+    <table>
+      <thead><tr><th>Item</th><th>Qtd.</th><th>Unit.</th><th>Total</th></tr></thead>
+      <tbody>
+        {% for item in recibo.itens %}
+        <tr class="{% if item.cancelado %}cancelado{% endif %}">
+          <td>{{ item.descricao }}{% if item.cancelado %} (CANCELADO){% endif %}<small>{{ item.codigo_interno }}</small></td>
+          <td>{{ item.quantidade }}</td>
+          <td>R$ {{ '%.2f'|format(item.preco_unitario) }}</td>
+          <td>R$ {{ '%.2f'|format(item.total_item) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <hr>
+    <dl class="totais">
+      <dt>Subtotal</dt><dd>R$ {{ '%.2f'|format(recibo.venda.subtotal) }}</dd>
+      <dt>Desconto</dt><dd>R$ {{ '%.2f'|format(recibo.venda.desconto) }}</dd>
+      <dt class="total">Total</dt><dd class="total">R$ {{ '%.2f'|format(recibo.venda.total) }}</dd>
+      <dt>Troco</dt><dd>R$ {{ '%.2f'|format(recibo.venda.troco) }}</dd>
+    </dl>
+    <h3>Pagamentos registrados</h3>
+    <ul>
+      {% for pagamento in recibo.pagamentos %}
+      <li>{{ pagamento.forma_pagamento }} — R$ {{ '%.2f'|format(pagamento.valor) }} ({{ pagamento.status_transacao }})</li>
+      {% endfor %}
+    </ul>
+    {% if recibo.venda.status == 'CANCELADA' %}<p class="aviso-fiscal">VENDA CANCELADA</p>{% endif %}
+    <p class="rodape">Documento de conferência. Não é nota fiscal, NFC-e ou comprovante fiscal.</p>
+    <button class="nao-imprimir" type="button" data-imprimir>Imprimir</button>
+  </main>
+</body>
+</html>

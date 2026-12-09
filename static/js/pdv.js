@@ -10,6 +10,8 @@
   let multPendente = null;       // quantidade do próximo item (F3 ou "3*código")
   let ocupado = false;
   let audio = null;
+  let sessaoCaixa = null;
+  let ultimaSessaoFechada = null;
 
   const leitor = $("leitor");
 
@@ -73,7 +75,7 @@
   }
 
   function focarLeitor() {
-    if (!document.querySelector("dialog[open]")) leitor.focus();
+    if (!document.querySelector("dialog[open]") && sessaoCaixa) leitor.focus();
   }
 
   /* ---------- Chamadas à API (com novo login se a sessão vencer, sem perder a venda) ---------- */
@@ -123,6 +125,7 @@
 
   async function lancar() {
     if (ocupado) return;
+    if (!sessaoCaixa) { erro("Abra uma sessão de caixa antes de lançar produtos."); return; }
     const leitura = N.interpretarEntrada(leitor.value);
     leitor.value = "";
     if (leitura.tipo === "vazio") return;
@@ -237,6 +240,7 @@
 
   let pagamentoAberto = null;
   function f10Pagamento() {
+    if (!sessaoCaixa) { erro("Abra uma sessão de caixa antes de receber o pagamento."); return; }
     if (!N.volumes(venda)) { erro("Nenhum item na venda."); return; }
     abrir("dlg-pagamento", () => {
       const total = N.totalCent(venda);
@@ -271,10 +275,11 @@
     if (recebido === null) { msg.textContent = "Valor recebido inválido."; return; }
     if (recebido < total) { msg.textContent = "Valor recebido menor que o total."; return; }
     const troco = N.trocoCent(total, recebido);
+    const recebidoCent = recebido;
     $("pg-confirmar").disabled = true;
     msg.textContent = "Enviando venda...";
     const payload = N.montarPayload(venda, {
-      uuid: venda.uuid || (venda.uuid = uuid()), terminalId: terminalId, trocoCent: troco,
+      uuid: venda.uuid || (venda.uuid = uuid()), terminalId: terminalId, sessaoCaixaId: sessaoCaixa && sessaoCaixa.id, trocoCent: troco, recebidoCent: recebidoCent,
       pagamentos: [{ forma: "DINHEIRO", valorCent: total }],
     });
     const r = await chamar("/api/pdv/finalizar", { metodo: "POST", json: payload });
@@ -283,19 +288,125 @@
     if (r.status === 201 || r.status === 200) {
       $("dlg-pagamento").close();
       const numero = r.dados.venda_id ? " nº " + r.dados.venda_id : "";
+      if (r.dados.venda_id) {
+        const botaoRecibo = $("btn-imprimir-recibo");
+        botaoRecibo.dataset.vendaId = String(r.dados.venda_id);
+        botaoRecibo.hidden = false;
+      }
       venda = N.novaVenda(); multPendente = null; desenhar();
-      aviso("Venda" + numero + " registrada. Troco: " + N.formatarBRL(troco), "ok");
+      const estadoGaveta = r.dados.gaveta && r.dados.gaveta.estado;
+      const infoGaveta = estadoGaveta === "COMANDO_ENVIADO"
+        ? " Comando da gaveta enviado (abertura física não confirmada)."
+        : ["RESULTADO_DESCONHECIDO", "PARCIAL"].includes(estadoGaveta)
+          ? " Atenção: resultado do comando da gaveta incerto; verifique fisicamente e não reenvie automaticamente." : "";
+      aviso("Venda" + numero + " registrada. Troco: " + N.formatarBRL(troco) + infoGaveta, "ok");
       bipOk();
+      await atualizarSessao();
     } else if (r.status === 202) {
       $("dlg-pagamento").close();
       venda = N.novaVenda(); multPendente = null; desenhar();
-      aviso("Servidor sem resposta: venda guardada na fila deste terminal e será enviada quando ele voltar. Troco: " + N.formatarBRL(troco), "aviso");
+      const estadoGaveta = r.dados.gaveta && r.dados.gaveta.estado;
+      const infoGaveta = estadoGaveta === "COMANDO_ENVIADO"
+        ? " Comando da gaveta enviado (abertura física não confirmada)."
+        : ["RESULTADO_DESCONHECIDO", "PARCIAL"].includes(estadoGaveta)
+          ? " Atenção: resultado do comando da gaveta incerto; verifique fisicamente e não reenvie automaticamente." : "";
+      aviso("Servidor sem resposta: venda guardada na fila deste terminal e será enviada quando ele voltar. Troco: " + N.formatarBRL(troco) + infoGaveta, "aviso");
     } else if (r.status === 404 && modo === "servidor") {
       msg.textContent = "O servidor ainda não aceita finalizar vendas. A venda NÃO foi registrada.";
     } else {
       msg.textContent = mensagemDeFalha(r);
     }
   }
+
+  function aplicarEstadoSessao(sessao, offline) {
+    sessaoCaixa = sessao ? {
+      id: Number(sessao.sessao_caixa_id || sessao.id),
+      totaisEsperados: sessao.totais_esperados || {},
+      offline: Boolean(offline || sessao.offline),
+    } : null;
+    const aberta = Boolean(sessaoCaixa && Number.isInteger(sessaoCaixa.id) && sessaoCaixa.id > 0);
+    $("estado-caixa").textContent = aberta
+      ? `SESSÃO ${sessaoCaixa.id} ABERTA${sessaoCaixa.offline ? " · OFFLINE" : ""}`
+      : "CAIXA FECHADO — abra uma sessão";
+    $("btn-abrir-caixa").hidden = aberta;
+    $("btn-fechar-caixa").hidden = !aberta;
+    $("btn-fechar-caixa").disabled = !aberta || sessaoCaixa.offline || venda.itens.length > 0;
+    leitor.disabled = !aberta;
+    $("btn-lancar").disabled = !aberta;
+    if (aberta) focarLeitor();
+  }
+
+  async function atualizarSessao() {
+    const r = await chamar("/api/caixa/sessoes/atual?" + new URLSearchParams({ terminal_id: terminalId }));
+    if (!r.ok) {
+      aplicarEstadoSessao(null, false);
+      if (r.status !== 503) $("estado-caixa").textContent = r.dados.erro || "Não foi possível consultar o caixa.";
+      return;
+    }
+    aplicarEstadoSessao(r.dados.sessao || null, Boolean(r.dados.offline));
+  }
+
+  function abrirCaixa() {
+    abrir("dlg-abrir-caixa", () => {
+      $("valor-abertura").value = "0,00";
+      $("abrir-caixa-msg").textContent = "";
+      $("valor-abertura").focus();
+    });
+  }
+
+  function iniciarFechamento() {
+    if (!sessaoCaixa || sessaoCaixa.offline) { erro("O fechamento exige sessão online no servidor central."); return; }
+    if (venda.itens.length) { erro("Finalize ou cancele a venda em andamento antes de fechar o caixa."); return; }
+    const e = sessaoCaixa.totaisEsperados || {};
+    const nomes = { DINHEIRO: "Dinheiro", PIX: "PIX", DEBITO: "Débito", CREDITO: "Crédito", VOUCHER: "Voucher" };
+    $("fechamento-resumo").textContent = "Valores esperados: " + Object.keys(nomes)
+      .map((f) => `${nomes[f]} ${N.formatarBRL(Math.round(Number(e[f] || 0) * 100))}`).join(" · ");
+    $("contagem-dinheiro").value = "";
+    $("contagem-pix").value = "0,00";
+    $("contagem-debito").value = "0,00";
+    $("contagem-credito").value = "0,00";
+    $("contagem-voucher").value = "0,00";
+    $("justificativa-caixa").value = "";
+    $("pin-caixa").value = "";
+    $("fechar-caixa-msg").textContent = "";
+    abrir("dlg-fechar-caixa", () => $("contagem-dinheiro").focus());
+  }
+
+  $("btn-abrir-caixa").addEventListener("click", abrirCaixa);
+  $("btn-fechar-caixa").addEventListener("click", iniciarFechamento);
+  $("form-abrir-caixa").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const centavos = N.parseValorBR($("valor-abertura").value);
+    if (centavos === null) { $("abrir-caixa-msg").textContent = "Valor inicial inválido."; return; }
+    const r = await chamar("/api/caixa/sessoes/abrir", {
+      metodo: "POST", json: { terminal_id: terminalId, valor_abertura: centavos / 100 },
+    });
+    if (!r.ok) { $("abrir-caixa-msg").textContent = r.dados.erro || "Não foi possível abrir a sessão."; return; }
+    $("dlg-abrir-caixa").close();
+    await atualizarSessao();
+    aviso("Sessão de caixa aberta.", "ok");
+  });
+  $("form-fechar-caixa").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!sessaoCaixa || sessaoCaixa.offline) { $("fechar-caixa-msg").textContent = "Sessão indisponível para fechamento."; return; }
+    const campos = { DINHEIRO: "contagem-dinheiro", PIX: "contagem-pix", DEBITO: "contagem-debito", CREDITO: "contagem-credito", VOUCHER: "contagem-voucher" };
+    const contagens = {};
+    for (const [forma, id] of Object.entries(campos)) {
+      const centavos = N.parseValorBR($(id).value);
+      if (centavos === null || centavos < 0) { $("fechar-caixa-msg").textContent = `Contagem inválida para ${forma}.`; return; }
+      contagens[forma] = centavos / 100;
+    }
+    const r = await chamar(`/api/caixa/sessoes/${sessaoCaixa.id}/fechar`, {
+      metodo: "POST", json: { contagens, justificativa: $("justificativa-caixa").value,
+        pin_gerente: $("pin-caixa").value },
+    });
+    if (!r.ok) { $("fechar-caixa-msg").textContent = r.dados.erro || "Não foi possível fechar a sessão."; return; }
+    ultimaSessaoFechada = sessaoCaixa.id;
+    $("btn-imprimir-fechamento").hidden = false;
+    $("dlg-fechar-caixa").close();
+    aplicarEstadoSessao(null, false);
+    aviso("Sessão fechada e apurada.", "ok");
+  });
 
   /* ---------- Eventos ---------- */
   $("btn-lancar").addEventListener("click", lancar);
@@ -346,6 +457,43 @@
   });
   // F10
   $("form-pagamento").addEventListener("submit", (ev) => { ev.preventDefault(); confirmarPagamento(); });
+  $("btn-imprimir-recibo").addEventListener("click", async () => {
+    const vendaId = $("btn-imprimir-recibo").dataset.vendaId;
+    if (!vendaId) return;
+    const janela = window.open("about:blank", "_blank");
+    if (!janela) { erro("Permita a abertura da janela para imprimir o recibo."); return; }
+    janela.document.write("<p>Carregando recibo...</p>");
+    try {
+      const resposta = await fetch(`/api/pdv/vendas/${encodeURIComponent(vendaId)}/recibo/imprimir`, {
+        headers: { Authorization: "Bearer " + (C.token() || ""), Accept: "text/html" },
+      });
+      if (!resposta.ok) throw new Error("Não foi possível recuperar o recibo (HTTP " + resposta.status + ").");
+      janela.document.open();
+      janela.document.write(await resposta.text());
+      janela.document.close();
+    } catch (e) {
+      janela.close();
+      erro(e.message || "Falha ao abrir o recibo.");
+    }
+  });
+  $("btn-imprimir-fechamento").addEventListener("click", async () => {
+    if (!ultimaSessaoFechada) return;
+    const janela = window.open("about:blank", "_blank");
+    if (!janela) { erro("Permita a abertura da janela para imprimir o relatório."); return; }
+    janela.document.write("<p>Carregando relatório...</p>");
+    try {
+      const resposta = await fetch(`/api/caixa/sessoes/${encodeURIComponent(ultimaSessaoFechada)}/relatorio/imprimir`, {
+        headers: { Authorization: "Bearer " + (C.token() || ""), Accept: "text/html" },
+      });
+      if (!resposta.ok) throw new Error("Não foi possível recuperar o relatório (HTTP " + resposta.status + ").");
+      janela.document.open();
+      janela.document.write(await resposta.text());
+      janela.document.close();
+    } catch (e) {
+      janela.close();
+      erro(e.message || "Falha ao abrir o relatório.");
+    }
+  });
   $("pg-recebido").addEventListener("input", () => {
     const r = recebidoAtual();
     $("pg-troco").textContent = r === null ? "—" : N.formatarBRL(N.trocoCent(pagamentoAberto, r));
@@ -415,10 +563,11 @@
   }
   setInterval(verificarConexao, 10000);
   setInterval(verificarFila, 5000);
+  setInterval(atualizarSessao, 30000);
 
   if (modo === "servidor" && !C.token()) { C.irParaLogin(); return; }
   desenhar();
   verificarConexao();
   verificarFila();
-  leitor.focus();
+  atualizarSessao();
 })();

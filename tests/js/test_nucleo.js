@@ -49,8 +49,10 @@ t("interpretarEntrada: leitura direta e multiplicador", () => {
   assert.strictEqual(N.interpretarEntrada("").tipo, "vazio");
   assert.strictEqual(N.interpretarEntrada("0*789").tipo, "erro");
   assert.strictEqual(N.interpretarEntrada("abc*789").tipo, "erro");
-  assert.strictEqual(N.interpretarEntrada("12$34").tipo, "erro");
-  assert.strictEqual(N.interpretarEntrada("x".repeat(31)).tipo, "erro");
+  assert.strictEqual(N.interpretarEntrada("https://loja.local/p?id=12$34").codigo, "https://loja.local/p?id=12$34");
+  assert.strictEqual(N.interpretarEntrada("x".repeat(128)).tipo, "codigo");
+  assert.strictEqual(N.interpretarEntrada("x".repeat(129)).tipo, "erro");
+  assert.strictEqual(N.interpretarEntrada("QR\tCODE").tipo, "erro");
 });
 t("interpretarEntrada: etiqueta de balança (prefixo 2)", () => {
   const r = N.interpretarEntrada("2001000000150");
@@ -96,11 +98,12 @@ t("montarPayload só leva itens ativos", () => {
   N.adicionarItem(v, { id: 2, ean_gtin: "790", codigo_interno: "B", descricao: "B", unidade: "UN", preco_venda: 5 }, 1000);
   N.cancelarItem(v, 2);
   v.cpf = "52998224725";
-  const p = N.montarPayload(v, { uuid: "u-1", terminalId: "CAIXA-01", trocoCent: 500, pagamentos: [{ forma: "DINHEIRO", valorCent: 2000 }] });
+  const p = N.montarPayload(v, { uuid: "u-1", terminalId: "CAIXA-01", sessaoCaixaId: 9, trocoCent: 500, recebidoCent: 2500, pagamentos: [{ forma: "DINHEIRO", valorCent: 2000 }] });
   assert.strictEqual(p.itens.length, 1);
   assert.deepStrictEqual(p.itens[0], { produto_id: 1, codigo: "789", descricao: "A", quantidade: 2, preco_unitario: 10 });
-  assert.strictEqual(p.total, 20); assert.strictEqual(p.troco, 5); assert.strictEqual(p.cpf_consumidor, "52998224725");
+  assert.strictEqual(p.total, 20); assert.strictEqual(p.valor_recebido_dinheiro, 25); assert.strictEqual(p.troco, 5); assert.strictEqual(p.cpf_consumidor, "52998224725");
   assert.deepStrictEqual(p.pagamentos, [{ forma_pagamento: "DINHEIRO", valor: 20 }]);
+  assert.strictEqual(p.sessao_caixa_id, 9);
 });
 
 console.log(total + " testes de núcleo executados" + (process.exitCode ? " (COM FALHAS)" : " — OK"));

@@ -225,11 +225,13 @@ class TestReinicioRealClientePdv(unittest.TestCase):
         payload_recusada = {
             "uuid_local": uuid_recusada,
             "terminal_id": "CAIXA-TESTE-RESTART",
+            "sessao_caixa_id": 1,
             "itens": [{"codigo": "PROD-RECUSADO", "quantidade": 1}],
         }
         payload_aceita = {
             "uuid_local": uuid_aceita,
             "terminal_id": "CAIXA-TESTE-RESTART",
+            "sessao_caixa_id": 1,
             "itens": [{"codigo": "PROD-ACEITO", "quantidade": 2}],
         }
 

@@ -19,6 +19,13 @@ from modules.configuracoes.service import ConfiguracoesError, ConfiguracoesServi
 from modules.pdv.routes import criar_blueprint as criar_blueprint_pdv
 from modules.pdv.service import PdvService
 from modules.pdv.reconciliacao_service import ReconciliacaoPdvService
+from modules.pdv.cancelamento_service import VendaCancelamentoService
+from modules.estoque.routes import criar_blueprint as criar_blueprint_inventario
+from modules.estoque.service import InventarioService
+from modules.caixa.service import CaixaService
+from modules.caixa.routes import criar_blueprint as criar_blueprint_caixa
+from modules.compras.service import ComprasService
+from modules.compras.routes import criar_blueprint as criar_blueprint_compras
 
 
 def obter_pasta_dados_servidor() -> Path:
@@ -51,6 +58,28 @@ ENDPOINTS_SO_LOGIN = {"ficha_cliente", "logout", "quem_sou_eu", "trocar_minha_se
 PERMISSAO_POR_ENDPOINT = {
     "pdv_api.consulta_produto": "PDV_VENDA",
     "pdv_api.finalizar_venda": "PDV_VENDA",
+    "pdv_api.obter_recibo_nao_fiscal": "PDV_VENDA",
+    "pdv_api.imprimir_recibo_nao_fiscal": "PDV_VENDA",
+    "pdv_api.cancelar_venda": "PAGAMENTO_ESTORNO",
+    "caixa_api.sessao_atual": "PDV_VENDA",
+    "caixa_api.abrir_sessao": "PDV_VENDA",
+    "caixa_api.fechar_sessao": "CAIXA_FECHAMENTO",
+    "caixa_api.relatorio_fechamento": "RELATORIOS_VER",
+    "caixa_api.relatorio_fechamento_imprimir": "RELATORIOS_VER",
+    "caixa_api.registrar_reforco": "CAIXA_REFORCO",
+    "caixa_api.registrar_sangria": "CAIXA_SANGRIA",
+    "compras_api.cadastrar_fornecedor": "COMPRAS_GERIR",
+    "compras_api.listar_fornecedores": "COMPRAS_GERIR",
+    "compras_api.criar_compra": "COMPRAS_GERIR",
+    "compras_api.listar_compras": "COMPRAS_GERIR",
+    "compras_api.obter_compra": "COMPRAS_GERIR",
+    "compras_api.receber_compra": "COMPRAS_GERIR",
+    "estoque_contagens_api.abrir": "ESTOQUE_MOVIMENTAR",
+    "estoque_contagens_api.registrar_item": "ESTOQUE_MOVIMENTAR",
+    "estoque_contagens_api.obter": "ESTOQUE_MOVIMENTAR",
+    "estoque_contagens_api.aplicar": "ESTOQUE_MOVIMENTAR",
+    "adicionar_identificador_produto": "CADASTROS_GERAIS",
+    "definir_controle_lote_produto": "CADASTROS_GERAIS",
     "pdv_api.listar_recusas": "PDV_VENDAS_CONCILIAR",
     "pdv_api.obter_recusa": "PDV_VENDAS_CONCILIAR",
     "pdv_api.corrigir_recusa": "PDV_VENDAS_CONCILIAR",
@@ -63,6 +92,8 @@ PERMISSAO_POR_ENDPOINT = {
     "criar_produto": "CADASTROS_GERAIS",
     "criar_pagar": "FINANCEIRO_BAIXAR",
     "baixar_receber": "FINANCEIRO_BAIXAR",
+    "baixar_pagar": "FINANCEIRO_BAIXAR",
+    "criar_receber": "FINANCEIRO_BAIXAR",
     "cupom_conferencia": "PDV_VENDA",
     "autorizar_pagamento": "PDV_VENDA",
     "criar_usuario_config": "ADMIN_USUARIOS",
@@ -95,9 +126,13 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     cad_svc = CadastrosService(db)
     fiscal_svc = FiscalService(db)
     pag_svc = PagamentosService(db)
+    caixa_svc = CaixaService(db)
+    compras_svc = ComprasService(db)
     cfg_svc = ConfiguracoesService(db)
     pdv_svc = PdvService(db)
     reconciliacao_svc = ReconciliacaoPdvService(db, pdv_svc)
+    cancelamento_svc = VendaCancelamentoService(db)
+    inventario_svc = InventarioService(db)
     auth_svc = ServicoAutenticacao(db)
     painel_svc = ServicoPainel(db)
 
@@ -106,7 +141,10 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
         template_folder=str(base_dir / "templates"),
         static_folder=str(base_dir / "static"),
     )
-    app.register_blueprint(criar_blueprint_pdv(cad_svc, pdv_svc, reconciliacao_svc))
+    app.register_blueprint(criar_blueprint_pdv(cad_svc, pdv_svc, reconciliacao_svc, caixa_svc, cancelamento_svc))
+    app.register_blueprint(criar_blueprint_caixa(caixa_svc, cfg_svc))
+    app.register_blueprint(criar_blueprint_compras(compras_svc))
+    app.register_blueprint(criar_blueprint_inventario(inventario_svc))
 
     @app.before_request
     def _exigir_login_e_permissao():
@@ -220,6 +258,7 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
                     venda_origem_id=d.get("venda_origem_id"),
                     cliente_id=d.get("cliente_id"),
                     sessao_caixa_id=d.get("sessao_caixa_id"),
+                    chave_idempotencia=d.get("chave_idempotencia") or request.headers.get("Idempotency-Key"),
                 )
             ), 201
         except AuditoriaErro as exc:
@@ -259,20 +298,56 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     def criar_pagar():
         try:
             d = _corpo_json()
+            chave = d.get("chave_idempotencia") or request.headers.get("Idempotency-Key")
+            if not chave:
+                return jsonify({"erro": "Informe chave_idempotencia ou o cabeçalho Idempotency-Key."}), 400
             return jsonify(
                 fin_svc.criar_conta_pagar(
                     d["fornecedor_nome"], float(d["valor_total"]), d["data_vencimento_base"],
-                    int(d.get("total_parcelas", 1)), d.get("documento_ref"), d.get("categoria", "MERCADORIA")
+                    int(d.get("total_parcelas", 1)), d.get("documento_ref"), d.get("categoria", "MERCADORIA"),
+                    usuario_id=g.usuario["id"], chave_idempotencia=chave,
                 )
             ), 201
+        except (FinanceiroError, KeyError, TypeError, ValueError) as exc:
+            return jsonify({"erro": str(exc)}), 400
+
+    @app.post("/api/financeiro/pagar/<int:conta_id>/baixar")
+    def baixar_pagar(conta_id: int):
+        try:
+            d = _corpo_json()
+            chave = d.get("chave_idempotencia") or request.headers.get("Idempotency-Key")
+            if not chave:
+                return jsonify({"erro": "Informe chave_idempotencia ou o cabeçalho Idempotency-Key."}), 400
+            return jsonify(fin_svc.baixar_conta_pagar(
+                conta_id, d.get("valor_pago"), usuario_id=g.usuario["id"], chave_idempotencia=chave
+            ))
         except FinanceiroError as exc:
+            return jsonify({"erro": str(exc)}), 400
+
+    @app.post("/api/financeiro/receber")
+    def criar_receber():
+        try:
+            d = _corpo_json()
+            chave = d.get("chave_idempotencia") or request.headers.get("Idempotency-Key")
+            if not chave:
+                return jsonify({"erro": "Informe chave_idempotencia ou o cabeçalho Idempotency-Key."}), 400
+            return jsonify(fin_svc.criar_conta_receber(
+                int(d["cliente_id"]), d["valor_total"], d["data_vencimento_base"],
+                d.get("total_parcelas", 1), d.get("venda_id"), usuario_id=g.usuario["id"], chave_idempotencia=chave,
+            )), 201
+        except (FinanceiroError, KeyError, TypeError, ValueError) as exc:
             return jsonify({"erro": str(exc)}), 400
 
     @app.post("/api/financeiro/receber/<int:conta_id>/baixar")
     def baixar_receber(conta_id: int):
         try:
             d = _corpo_json()
-            return jsonify(fin_svc.receber_conta(conta_id, float(d["valor_recebido"])))
+            chave = d.get("chave_idempotencia") or request.headers.get("Idempotency-Key")
+            if not chave:
+                return jsonify({"erro": "Informe chave_idempotencia ou o cabeçalho Idempotency-Key."}), 400
+            return jsonify(fin_svc.receber_conta(
+                conta_id, d.get("valor_recebido"), usuario_id=g.usuario["id"], chave_idempotencia=chave
+            ))
         except FinanceiroError as exc:
             return jsonify({"erro": str(exc)}), 400
 
@@ -280,6 +355,22 @@ def criar_app_servidor(db_path: str | None = None, schema_path: str | None = Non
     def criar_produto():
         try:
             return jsonify(cad_svc.cadastrar_produto(_corpo_json())), 201
+        except CadastrosError as exc:
+            return jsonify({"erro": str(exc)}), 400
+
+    @app.post("/api/produtos/<int:produto_id>/identificadores")
+    def adicionar_identificador_produto(produto_id: int):
+        try:
+            d = _corpo_json()
+            return jsonify(cad_svc.adicionar_identificador(produto_id, d.get("codigo"), d.get("tipo", "OUTRO"))), 201
+        except CadastrosError as exc:
+            return jsonify({"erro": str(exc)}), 400
+
+    @app.put("/api/produtos/<int:produto_id>/controle-lote-validade")
+    def definir_controle_lote_produto(produto_id: int):
+        try:
+            d = _corpo_json()
+            return jsonify(cad_svc.definir_controle_lote_validade(produto_id, d.get("habilitado")))
         except CadastrosError as exc:
             return jsonify({"erro": str(exc)}), 400
 

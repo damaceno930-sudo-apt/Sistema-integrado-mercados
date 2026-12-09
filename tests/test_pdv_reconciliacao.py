@@ -7,6 +7,7 @@ from pathlib import Path
 
 from database.db_manager import DatabaseManager
 from modules.configuracoes.service import ConfiguracoesService
+from modules.caixa.service import CaixaService
 from servidor_lan.app import criar_app_servidor
 
 
@@ -24,6 +25,9 @@ class TestReconciliacaoPdv(unittest.TestCase):
         cfg.criar_usuario_admin({"nome": "Caixa", "login": "caixa", "senha": "senha-caixa", "perfil": "OPERADOR"}, pin_admin="9999")
         cfg.criar_usuario_admin({"nome": "Gerente", "login": "ger", "senha": "senha-ger", "perfil": "GERENTE", "pin_gerente": "1111"}, pin_admin="9999")
         self.cfg = cfg
+        with self.db.connect() as conn:
+            operador_id = int(conn.execute("SELECT id FROM usuarios WHERE login='caixa'").fetchone()[0])
+        self.sessao_caixa_id = CaixaService(self.db).abrir("CAIXA-01", operador_id, 0)["sessao_caixa_id"]
         self.app = criar_app_servidor(db_path=self.db_path, schema_path=str(SCHEMA))
 
     def tearDown(self):
@@ -37,7 +41,8 @@ class TestReconciliacaoPdv(unittest.TestCase):
         return cliente
 
     def payload_invalido(self, uuid_local="12345678-1234-4234-9234-123456789abc"):
-        return {"uuid_local": uuid_local, "terminal_id": "CAIXA-01", "itens": [], "pagamentos": [], "troco": 0}
+        return {"uuid_local": uuid_local, "terminal_id": "CAIXA-01", "sessao_caixa_id": self.sessao_caixa_id,
+                "itens": [], "pagamentos": [], "troco": 0}
 
     def registrar_recusa(self, payload=None):
         caixa = self.cliente("caixa", "senha-caixa")
@@ -73,7 +78,13 @@ class TestReconciliacaoPdv(unittest.TestCase):
             versoes = conn.execute("SELECT version,nome FROM schema_migrations").fetchall()
         self.assertTrue({"pdv_vendas_recusadas", "pdv_vendas_recusadas_correcoes", "pdv_vendas_recusadas_eventos"}.issubset(tabelas))
         self.assertEqual(tuple(usuario), ("Usuário antigo", "legado"))
-        self.assertEqual([(r["version"], r["nome"]) for r in versoes], [(1, "pdv_reconciliacao")])
+        self.assertEqual(
+            [(r["version"], r["nome"]) for r in versoes],
+            [(1, "pdv_reconciliacao"), (2, "caixa_compras_lotes_identificadores"),
+             (3, "idempotencia_recebimentos"), (4, "valor_recebido_venda"),
+             (5, "financeiro_movimentos"), (6, "inventario_contagens"), (7, "cancelamento_venda"),
+             (8, "devolucoes"), (9, "financeiro_criacoes")],
+        )
 
     def test_permissao_de_conciliacao_nao_e_dada_ao_operador(self):
         caixa = self.cliente("caixa", "senha-caixa")
@@ -166,6 +177,7 @@ class TestReconciliacaoPdv(unittest.TestCase):
         payload = {
             "uuid_local": "52345678-1234-4234-9234-123456789abc",
             "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.sessao_caixa_id,
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10}],
             "troco": 0,
@@ -188,6 +200,7 @@ class TestReconciliacaoPdv(unittest.TestCase):
         uuid_local = "72345678-1234-4234-9234-123456789abc"
         payload_vendido = {
             "uuid_local": uuid_local, "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.sessao_caixa_id,
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10}], "troco": 0,
         }
@@ -256,6 +269,7 @@ class TestReconciliacaoPdv(unittest.TestCase):
         caixa = self.cliente("caixa", "senha-caixa")
         primeira = {
             "uuid_local": uuid_local, "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.sessao_caixa_id,
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10}], "troco": 0,
         }

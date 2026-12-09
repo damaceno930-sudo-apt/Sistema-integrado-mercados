@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from database.db_manager import DatabaseManager
+from modules.caixa.service import CaixaService
 from modules.configuracoes.service import ConfiguracoesService
 from servidor_lan.app import criar_app_servidor
 
@@ -123,6 +124,11 @@ class BaseServidor(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def abrir_sessao_caixa(self, login="caixa", terminal="CAIXA-01"):
+        with self.db.connect() as conn:
+            operador_id = int(conn.execute("SELECT id FROM usuarios WHERE login=?", (login,)).fetchone()[0])
+        return CaixaService(self.db).abrir(terminal, operador_id, 0)["sessao_caixa_id"]
+
     def produto(self, codigo, descricao, preco, ean=None, unidade="UN", estoque=10.0, minimo=0.0, fracionado=0, ativo=1):
         agora = datetime.now().strftime(FMT)
         with self.db.atomic_tx() as conn:
@@ -201,6 +207,7 @@ class TestPaginas(BaseServidor):
         payload = {
             "uuid_local": "72345678-1234-4234-9234-123456789abc",
             "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.abrir_sessao_caixa(),
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
             "troco": 0,
@@ -235,6 +242,7 @@ class TestPaginas(BaseServidor):
         payload = {
             "uuid_local": "82345678-1234-4234-9234-123456789abc",
             "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.abrir_sessao_caixa(),
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
             "troco": 0,
@@ -284,6 +292,7 @@ class TestPaginas(BaseServidor):
         payload = {
             "uuid_local": "92345678-1234-4234-9234-123456789abc",
             "terminal_id": "CAIXA-01",
+            "sessao_caixa_id": self.abrir_sessao_caixa(),
             "itens": [{"produto_id": produto_id, "quantidade": 1}],
             "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
             "troco": 0,
@@ -355,6 +364,7 @@ class TestPaginas(BaseServidor):
             payload = {
                 "uuid_local": "a2345678-1234-4234-9234-123456789abc",
                 "terminal_id": "CAIXA-01",
+                "sessao_caixa_id": self.abrir_sessao_caixa(),
                 "itens": [{"produto_id": produto_id, "quantidade": 1}],
                 "pagamentos": [{"forma_pagamento": "DINHEIRO", "valor": 10.0}],
                 "troco": 0,
@@ -778,6 +788,12 @@ class TestTelasNoNavegador(BaseServidor):
         p.fill("#senha", senha)
         p.click("#btn-entrar")
         p.wait_for_url("**" + destino)
+        if destino == "/pdv":
+            self.espera("#btn-abrir-caixa").to_be_visible()
+            p.click("#btn-abrir-caixa")
+            self.espera("#dlg-abrir-caixa").to_be_visible()
+            p.click("#form-abrir-caixa button[type=submit]")
+            self.espera("#estado-caixa").to_contain_text("ABERTA")
 
     def bipar(self, texto):
         self.pagina.fill("#leitor", texto)

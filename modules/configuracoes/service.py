@@ -34,6 +34,7 @@ class ConfiguracoesService:
         "CREDIARIO_AJUSTAR_LIMITE": "Alterar limite de crédito de clientes",
         "CREDIARIO_BLOQUEAR": "Bloquear ou desbloquear crediário de clientes",
         "FINANCEIRO_BAIXAR": "Dar baixa em contas a pagar e receber",
+        "COMPRAS_GERIR": "Gerenciar fornecedores, compras, recebimentos e lotes",
         "CADASTROS_GERAIS": "Cadastrar/editar produtos, clientes e listas de preço",
         "PDV_VENDAS_CONCILIAR": "Consultar, corrigir, reenviar e encerrar vendas recusadas do PDV",
         "ADMIN_USUARIOS": "Gerenciar usuários e permissões de acesso",

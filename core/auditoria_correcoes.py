@@ -1,3 +1,5 @@
+import hashlib
+import json
 import math
 from datetime import datetime
 from typing import Any
@@ -177,6 +179,7 @@ class ServicoAuditoriaCorrecoes:
         venda_origem_id: int | None = None,
         cliente_id: int | None = None,
         sessao_caixa_id: int | None = None,
+        chave_idempotencia: str | None = None,
     ) -> dict[str, Any]:
         if not itens:
             raise AuditoriaErro("Informe ao menos um item para devolução.")
@@ -188,13 +191,36 @@ class ServicoAuditoriaCorrecoes:
         formas_validas = {"ABATER_CREDIARIO", "CREDITO_LOJA", "DINHEIRO", "TROCA_DIRETA"}
         if forma_norm not in formas_validas:
             raise AuditoriaErro(f"Forma de ressarcimento inválida. Use: {sorted(formas_validas)}.")
+        if forma_norm == "CREDITO_LOJA":
+            raise AuditoriaErro("Crédito de loja ainda não está configurado; escolha um ressarcimento suportado.")
+
+        chave = str(chave_idempotencia or "").strip() or None
+        if chave and len(chave) > 128:
+            raise AuditoriaErro("A chave idempotente deve ter até 128 caracteres.")
+        payload = {"usuario_id": int(usuario_id), "itens": itens, "forma_ressarcimento": forma_norm,
+                   "motivo": motivo_limpo, "venda_origem_id": venda_origem_id,
+                   "cliente_id": cliente_id, "sessao_caixa_id": sessao_caixa_id}
+        try:
+            payload_hash = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                                                      separators=(",", ":"), default=str).encode()).hexdigest()
+        except (TypeError, ValueError) as exc:
+            raise AuditoriaErro("Os dados da devolução não podem ser serializados.") from exc
 
         agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         total_devolvido_cents = 0
         itens_processados: list[dict[str, Any]] = []
 
         with self.db.atomic_tx() as conn:
-            self.validar_pin_gerente(
+            if chave:
+                anterior = conn.execute(
+                    "SELECT payload_hash,resultado_json FROM devolucoes WHERE chave_idempotencia=?", (chave,)
+                ).fetchone()
+                if anterior:
+                    if anterior["payload_hash"] != payload_hash:
+                        raise AuditoriaErro("A chave idempotente já foi usada com dados diferentes.")
+                    return json.loads(anterior["resultado_json"])
+
+            autorizador_id = self.validar_pin_gerente(
                 conn,
                 pin_gerente=pin_gerente,
                 acao="DEVOLUCAO_MERCADORIA",
@@ -203,6 +229,16 @@ class ServicoAuditoriaCorrecoes:
                 detalhes=f"Forma: {forma_norm} | Motivo: {motivo_limpo}",
                 usuario_operador_id=usuario_id,
             )
+            cabecalho = conn.execute(
+                """INSERT INTO devolucoes(venda_origem_id,usuario_id,autorizador_id,sessao_caixa_id,
+                   forma_ressarcimento,motivo,chave_idempotencia,payload_hash,criado_em)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (venda_origem_id, int(usuario_id), autorizador_id, sessao_caixa_id, forma_norm,
+                 motivo_limpo, chave, payload_hash, agora),
+            )
+            devolucao_id = int(cabecalho.lastrowid)
+            qtd_reembolsada_nesta_operacao: dict[int, float] = {}
+            centavos_reembolsados_nesta_operacao: dict[int, int] = {}
 
             for item in itens:
                 try:
@@ -220,17 +256,86 @@ class ServicoAuditoriaCorrecoes:
                     raise AuditoriaErro(f"Quantidade inválida para devolução do produto #{produto_id}.")
 
                 prod = conn.execute(
-                    "SELECT id, descricao, preco_custo, preco_venda, estoque_atual FROM produtos WHERE id = ?",
+                    "SELECT id, descricao, preco_custo, preco_venda, estoque_atual, controla_lote_validade FROM produtos WHERE id = ?",
                     (produto_id,),
                 ).fetchone()
                 if not prod:
                     raise AuditoriaErro(f"Produto #{produto_id} não encontrado.")
 
-                preco_unit = round(preco_informado if preco_informado is not None else float(prod["preco_venda"]), 2)
-                if preco_unit < 0:
-                    raise AuditoriaErro("Preço unitário da devolução não pode ser negativo.")
+                lote_devolucoes = []
+                venda_item_id = None
+                if venda_origem_id is not None:
+                    venda = conn.execute("SELECT status FROM vendas WHERE id=?", (int(venda_origem_id),)).fetchone()
+                    if not venda or venda["status"] != "FINALIZADA":
+                        raise AuditoriaErro("A devolução vinculada exige uma venda FINALIZADA existente.")
+                    venda_item_id = item.get("venda_item_id")
+                    if venda_item_id is None:
+                        linhas = conn.execute(
+                            "SELECT id FROM venda_itens WHERE venda_id=? AND produto_id=? AND cancelado=0 ORDER BY id",
+                            (int(venda_origem_id), produto_id),
+                        ).fetchall()
+                        if len(linhas) != 1:
+                            raise AuditoriaErro("Informe venda_item_id quando a venda tiver mais de uma linha do produto.")
+                        venda_item_id = int(linhas[0]["id"])
+                    else:
+                        try:
+                            venda_item_id = int(venda_item_id)
+                        except (TypeError, ValueError) as exc:
+                            raise AuditoriaErro("venda_item_id inválido.") from exc
+                    linha_vendida = conn.execute(
+                        """SELECT quantidade,total_item,produto_id FROM venda_itens
+                           WHERE id=? AND venda_id=? AND cancelado=0""",
+                        (venda_item_id, int(venda_origem_id)),
+                    ).fetchone()
+                    if not linha_vendida or int(linha_vendida["produto_id"]) != produto_id:
+                        raise AuditoriaErro("O item informado não pertence à venda de origem.")
+                    qtd_original = float(linha_vendida["quantidade"])
+                    if not math.isfinite(qtd_original) or qtd_original <= 0:
+                        raise AuditoriaErro("Quantidade original de venda inválida.")
+                    if bool(prod["controla_lote_validade"]):
+                        alocacoes = conn.execute(
+                            "SELECT lote_id,quantidade FROM venda_lotes WHERE venda_item_id=? ORDER BY lote_id",
+                            (venda_item_id,),
+                        ).fetchall()
+                        if not alocacoes or abs(sum(float(a["quantidade"]) for a in alocacoes) - qtd_original) > 0.0001:
+                            raise AuditoriaErro("Alocação de lote ausente ou inconsistente; devolução bloqueada para evitar ajuste agregado.")
+                        restante_lote = qtd
+                        for aloc in alocacoes:
+                            ja_devolvido = conn.execute(
+                                "SELECT COALESCE(SUM(quantidade),0) FROM devolucao_itens WHERE venda_item_id=? AND lote_id=?",
+                                (venda_item_id, int(aloc["lote_id"])),
+                            ).fetchone()[0]
+                            capacidade = max(0.0, float(aloc["quantidade"]) - float(ja_devolvido or 0))
+                            devolver_lote = min(capacidade, restante_lote)
+                            if devolver_lote > 0:
+                                lote_devolucoes.append((int(aloc["lote_id"]), devolver_lote))
+                                restante_lote = round(restante_lote - devolver_lote, 4)
+                            if restante_lote <= 0.0001:
+                                break
+                        if restante_lote > 0.0001:
+                            raise AuditoriaErro("Não foi possível vincular a devolução às quantidades originais dos lotes.")
+                    acumulado = conn.execute(
+                        "SELECT COALESCE(SUM(quantidade),0) AS quantidade, COALESCE(SUM(valor_centavos),0) AS valor "
+                        "FROM devolucao_itens WHERE venda_item_id=?", (venda_item_id,),
+                    ).fetchone()
+                    qtd_anterior = float(acumulado["quantidade"]) + qtd_reembolsada_nesta_operacao.get(venda_item_id, 0.0)
+                    if qtd_anterior + qtd > qtd_original + 0.0001:
+                        raise AuditoriaErro(f"A quantidade devolvida excede o que foi vendido no item #{venda_item_id}.")
+                    valor_original_cents = int(round(float(linha_vendida["total_item"]) * 100))
+                    valor_anterior_cents = int(acumulado["valor"]) + centavos_reembolsados_nesta_operacao.get(venda_item_id, 0)
+                    valor_depois = int(round(valor_original_cents * (qtd_anterior + qtd) / qtd_original))
+                    valor_item_cents = max(0, valor_depois - valor_anterior_cents)
+                    qtd_reembolsada_nesta_operacao[venda_item_id] = qtd_reembolsada_nesta_operacao.get(venda_item_id, 0.0) + qtd
+                    centavos_reembolsados_nesta_operacao[venda_item_id] = centavos_reembolsados_nesta_operacao.get(venda_item_id, 0) + valor_item_cents
+                    preco_unit = round((valor_item_cents / 100) / qtd, 4)
+                else:
+                    if bool(prod["controla_lote_validade"]):
+                        raise AuditoriaErro("Devolução avulsa de produto controlado por lote não é permitida; informe a venda de origem.")
+                    preco_unit = round(preco_informado if preco_informado is not None else float(prod["preco_venda"]), 2)
+                    if preco_unit < 0:
+                        raise AuditoriaErro("Preço unitário da devolução não pode ser negativo.")
+                    valor_item_cents = round(qtd * preco_unit * 100)
 
-                valor_item_cents = round(qtd * preco_unit * 100)
                 total_devolvido_cents += valor_item_cents
 
                 novo_saldo_estoque = round(float(prod["estoque_atual"]) + qtd, 4)
@@ -241,23 +346,49 @@ class ServicoAuditoriaCorrecoes:
                     (novo_saldo_estoque, agora, produto_id),
                 )
 
-                conn.execute(
-                    """
-                    INSERT INTO estoque_kardex
-                        (produto_id, tipo_movimento, quantidade, custo_unitario, saldo_apos,
-                         referencia_tipo, referencia_id, observacao, criado_em)
-                    VALUES (?, 'ENTRADA_DEVOLUCAO', ?, ?, ?, 'DEVOLUCAO', ?, ?, ?)
-                    """,
-                    (
-                        produto_id,
-                        qtd,
-                        custo_unit,
-                        novo_saldo_estoque,
-                        venda_origem_id,
-                        f"{motivo_limpo} ({forma_norm})",
-                        agora,
-                    ),
-                )
+                if lote_devolucoes:
+                    saldo_corrente = round(float(prod["estoque_atual"]), 4)
+                    centavos_restantes = valor_item_cents
+                    for indice, (lote_id, qtd_lote) in enumerate(lote_devolucoes):
+                        lote = conn.execute(
+                            "SELECT quantidade_disponivel,custo_unitario FROM estoque_lotes WHERE id=? AND produto_id=?",
+                            (lote_id, produto_id),
+                        ).fetchone()
+                        if not lote:
+                            raise AuditoriaErro(f"Lote #{lote_id} da venda de origem não existe mais.")
+                        centavos_lote = centavos_restantes if indice == len(lote_devolucoes) - 1 else int(round(valor_item_cents * qtd_lote / qtd))
+                        centavos_lote = min(centavos_restantes, max(0, centavos_lote))
+                        saldo_corrente = round(saldo_corrente + qtd_lote, 4)
+                        conn.execute(
+                            "UPDATE estoque_lotes SET quantidade_disponivel=ROUND(quantidade_disponivel+?,4) WHERE id=?",
+                            (qtd_lote, lote_id),
+                        )
+                        conn.execute(
+                            """INSERT INTO estoque_kardex(produto_id,tipo_movimento,quantidade,custo_unitario,saldo_apos,
+                               referencia_tipo,referencia_id,observacao,criado_em,lote_id)
+                               VALUES (?,'ENTRADA_DEVOLUCAO',?,?,?,'DEVOLUCAO',?,?,?,?)""",
+                            (produto_id, qtd_lote, float(lote["custo_unitario"]), saldo_corrente, venda_origem_id,
+                             f"{motivo_limpo} ({forma_norm})", agora, lote_id),
+                        )
+                        conn.execute(
+                            """INSERT INTO devolucao_itens(devolucao_id,venda_item_id,produto_id,lote_id,quantidade,valor_centavos,criado_em)
+                               VALUES (?,?,?,?,?,?,?)""",
+                            (devolucao_id, venda_item_id, produto_id, lote_id, qtd_lote, centavos_lote, agora),
+                        )
+                        centavos_restantes -= centavos_lote
+                else:
+                    conn.execute(
+                        """INSERT INTO estoque_kardex(produto_id,tipo_movimento,quantidade,custo_unitario,saldo_apos,
+                           referencia_tipo,referencia_id,observacao,criado_em)
+                           VALUES (?,'ENTRADA_DEVOLUCAO',?,?,?,'DEVOLUCAO',?,?,?)""",
+                        (produto_id, qtd, custo_unit, novo_saldo_estoque, venda_origem_id,
+                         f"{motivo_limpo} ({forma_norm})", agora),
+                    )
+                    conn.execute(
+                        """INSERT INTO devolucao_itens(devolucao_id,venda_item_id,produto_id,lote_id,quantidade,valor_centavos,criado_em)
+                           VALUES (?,?,?,NULL,?,?,?)""",
+                        (devolucao_id, venda_item_id, produto_id, qtd, valor_item_cents, agora),
+                    )
 
                 itens_processados.append(
                     {
@@ -284,21 +415,6 @@ class ServicoAuditoriaCorrecoes:
                 if not cli:
                     raise AuditoriaErro(f"Cliente #{cliente_id} não encontrado.")
 
-                restante_abater_cents = min(
-                    total_devolvido_cents,
-                    round(float(cli["saldo_devedor"]) * 100),
-                )
-                abatido_crediario = round(restante_abater_cents / 100, 2)
-
-                conn.execute(
-                    """
-                    UPDATE clientes
-                    SET saldo_devedor = MAX(0.0, ROUND(saldo_devedor - ?, 2))
-                    WHERE id = ?
-                    """,
-                    (abatido_crediario, int(cliente_id)),
-                )
-
                 parcelas = conn.execute(
                     """
                     SELECT id, valor_original, valor_recebido
@@ -308,6 +424,23 @@ class ServicoAuditoriaCorrecoes:
                     """,
                     (int(cliente_id),),
                 ).fetchall()
+
+                saldo_cliente_cents = round(float(cli["saldo_devedor"]) * 100)
+                saldo_parcelas_cents = sum(
+                    max(0, round(float(p["valor_original"]) * 100) - round(float(p["valor_recebido"]) * 100))
+                    for p in parcelas
+                )
+                if saldo_cliente_cents != saldo_parcelas_cents:
+                    raise AuditoriaErro("Saldo do cliente e parcelas em aberto divergem; reconcilie o crediário antes da devolução.")
+                if total_devolvido_cents > saldo_parcelas_cents:
+                    raise AuditoriaErro("O valor da devolução excede o saldo de crediário em aberto; escolha outro ressarcimento.")
+
+                restante_abater_cents = total_devolvido_cents
+                abatido_crediario = round(restante_abater_cents / 100, 2)
+                conn.execute(
+                    "UPDATE clientes SET saldo_devedor=ROUND(saldo_devedor-?,2) WHERE id=?",
+                    (abatido_crediario, int(cliente_id)),
+                )
 
                 para_baixar_cents = restante_abater_cents
                 for p in parcelas:
@@ -360,11 +493,18 @@ class ServicoAuditoriaCorrecoes:
                     ),
                 )
 
-        return {
+            resultado = {
             "status": "CONCLUIDA",
+            "devolucao_id": devolucao_id,
             "forma_ressarcimento": forma_norm,
             "valor_total_devolvido": valor_total_devolvido,
             "abatido_crediario": abatido_crediario,
             "itens": itens_processados,
             "processado_em": agora,
-        }
+            }
+            conn.execute(
+                "UPDATE devolucoes SET valor_total_centavos=?,resultado_json=? WHERE id=?",
+                (total_devolvido_cents, json.dumps(resultado, sort_keys=True, ensure_ascii=False), devolucao_id),
+            )
+
+        return resultado
